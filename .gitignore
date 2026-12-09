@@ -1,0 +1,27 @@
+# Build artifacts
+/bin/
+*.exe
+*.test
+*.out
+
+# Local runtime seed & models (portable individual memory stays out of git)
+/seed/
+/models/
+/data/
+*.db
+*.db-shm
+*.db-wal
+
+# Secrets & local configs
+.env
+.env.*
+config.yaml
+config.local.yaml
+
+# Python / OS / IDE
+__pycache__/
+*.pyc
+.venv/
+.DS_Store
+.idea/
+.vscode/
