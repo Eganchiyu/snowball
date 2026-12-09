@@ -13,7 +13,7 @@ var (
 
 // defaultStopwords filters high-frequency filler terms so weak words never dominate FTS recall.
 var defaultStopwords = map[string]bool{
-	"今天": true, "今年": true, "现在": true, "刚才": true, "最近": true, "以后": true, "以前": true, "时候": true, "时间": true,
+	"今天": true, "今年": true, "现在": true, "刚才": true, "最近": true, "以后": true, "以前": true, "之后": true, "之前": true, "时候": true, "时间": true,
 	"什么": true, "怎么": true, "为什么": true, "多少": true, "哪里": true, "这个": true, "那个": true, "这样": true, "那样": true,
 	"一下": true, "一点": true, "有点": true, "一些": true, "一个": true, "一起": true, "一样": true, "一直": true, "一定": true,
 	"要不": true, "不要": true, "不用": true, "不会": true, "不能": true, "不是": true, "是不是": true, "要不要": true, "可以": true, "可能": true,
@@ -68,7 +68,7 @@ func ExtractKeywords(query string, maxTerms int) []Keyword {
 			continue
 		}
 		seen[w] = true
-		kws = append(kws, Keyword{Term: w, Weight: 1.2})
+		kws = append(kws, Keyword{Term: w, Weight: 2.5})
 		if len(kws) >= maxTerms {
 			return kws
 		}

@@ -1,0 +1,275 @@
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"snowball/internal/config"
+	"snowball/internal/jargon"
+	"snowball/internal/llm"
+	"snowball/internal/memory"
+)
+
+// TurnReport exposes observability metrics (KV cache hit rate, latency, recalls) for CLI & logs.
+type TurnReport struct {
+	Channel        string
+	ProviderName   string
+	Model          string
+	Thought        string
+	SentBubbles    []string
+	SentMemes      []string
+	CalledTools    []string
+	RecalledCount  int
+	TopRecallScore float64
+	PromptTokens   int
+	CachedTokens   int
+	TotalTokens    int
+	Elapsed        time.Duration
+	ArchivedCount  int
+}
+
+// Engine coordinates Seed, Store, Jargon, LLM, Tools, and Prefix-Safe multi-step turns.
+type Engine struct {
+	Config *config.Config
+	Seed   *memory.Seed
+	Store  *memory.Store
+	Jargon *jargon.Matcher
+	LLM    llm.Provider
+	Tools  *ToolRegistry
+	Sender Sender
+
+	turnMu sync.Mutex // single-writer serialization across turns
+}
+
+// NewEngine wires core dependencies without global singletons.
+func NewEngine(
+	cfg *config.Config,
+	seed *memory.Seed,
+	store *memory.Store,
+	jm *jargon.Matcher,
+	provider llm.Provider,
+	sender Sender,
+) *Engine {
+	return &Engine{
+		Config: cfg,
+		Seed:   seed,
+		Store:  store,
+		Jargon: jm,
+		LLM:    provider,
+		Tools:  NewToolRegistry(),
+		Sender: sender,
+	}
+}
+
+// ProcessTurn executes one complete Prefix-Safe multi-step ReAct turn:
+// 1. Load Layer 1 frozen Epoch history BEFORE persisting the new batch;
+// 2. Run dual-pool diary recall + zero-LLM jargon matching for Layer 2 tail injection;
+// 3. Execute multi-step LLM + tool loop (only explicit send_message goes outward);
+// 4. Commit ONLY clean incoming user messages + actual sent replies (and 1-line tool folds) to state.db;
+// 5. Trigger micro-sliced diary archival when the Epoch hits its watermark.
+func (e *Engine) ProcessTurn(ctx context.Context, batch []Event) (TurnReport, error) {
+	if len(batch) == 0 {
+		return TurnReport{}, nil
+	}
+	e.turnMu.Lock()
+	defer e.turnMu.Unlock()
+
+	started := time.Now()
+	primary := batch[len(batch)-1]
+	channel := primary.Channel
+	if channel == "" {
+		channel = "cli:master"
+	}
+
+	ep, err := e.Store.GetChannelEpoch(channel)
+	if err != nil {
+		return TurnReport{}, err
+	}
+	epochHistory, err := e.Store.ChannelEventsAfter(channel, ep.EpochStartSeq, 200)
+	if err != nil {
+		return TurnReport{}, err
+	}
+
+	// Build search query from incoming batch texts.
+	var queryParts []string
+	var speakers []string
+	seenSpeaker := make(map[string]bool)
+	allMaster := true
+	for _, ev := range batch {
+		if !ev.Actor.IsMaster {
+			allMaster = false
+		}
+		if strings.TrimSpace(ev.Content) != "" {
+			queryParts = append(queryParts, strings.TrimSpace(ev.Content))
+		}
+		if ev.Actor.Name != "" && !seenSpeaker[ev.Actor.Name] {
+			seenSpeaker[ev.Actor.Name] = true
+			speakers = append(speakers, ev.Actor.Name)
+		}
+	}
+	queryText := strings.Join(queryParts, " ")
+
+	chatID := channel
+	if gid, ok := extractGroupID(channel); ok {
+		chatID = gid
+	}
+
+	// Dual-pool diary recall (vector + FTS5) for Layer 2 transient tail.
+	var recalled []memory.SearchHit
+	if queryText != "" {
+		recalled, _ = e.Store.SearchDiaries(ctx, queryText, memory.SearchOptions{
+			ChatID:       chatID,
+			SpeakerNames: speakers,
+			Limit:        e.Config.Memory.RecallTopK,
+			Now:          started,
+		})
+	}
+	topScore := 0.0
+	if len(recalled) > 0 {
+		topScore = recalled[0].Relevance
+	}
+
+	// Zero-LLM group jargon match for Layer 2 transient tail.
+	jargonHint := ""
+	if e.Config.Jargon.Enabled && e.Jargon != nil && queryText != "" {
+		jargonHint = e.Jargon.MatchHint(chatID, queryText, e.Config.Jargon.MaxInject, e.Config.Jargon.MaxInjectChars)
+	}
+
+	// Persist clean incoming user events immediately so history is lossless even if LLM fails.
+	for _, ev := range batch {
+		mediaJSON := "[]"
+		if len(ev.Media) > 0 {
+			if raw, merr := json.Marshal(ev.Media); merr == nil {
+				mediaJSON = string(raw)
+			}
+		}
+		_, _ = e.Store.AppendEvent(memory.HistoryEvent{
+			ID:        ev.ID,
+			Source:    ev.Source,
+			Channel:   channel,
+			Role:      "user",
+			ActorID:   ev.Actor.ID,
+			ActorName: ev.Actor.Name,
+			Kind:      ev.Kind,
+			Content:   ev.Content,
+			MediaJSON: mediaJSON,
+			Timestamp: ev.Timestamp,
+		})
+	}
+
+	systemPrompt := e.BuildStaticSystemPrompt(channel)
+	messages := e.BuildEpochMessages(channel, epochHistory, batch, recalled, jargonHint, started)
+
+	tc := &TurnContext{
+		Engine:        e,
+		Channel:       channel,
+		ActorName:     primary.Actor.Name,
+		ActorID:       primary.Actor.ID,
+		IsMaster:      allMaster,
+		LoadedGroups:  make(map[string]bool),
+		AllowOutbound: true,
+	}
+
+	report := TurnReport{
+		Channel:        channel,
+		RecalledCount:  len(recalled),
+		TopRecallScore: topScore,
+	}
+
+	maxSteps := e.Config.LLM.MaxToolSteps
+	if maxSteps <= 0 {
+		maxSteps = 12
+	}
+
+	for step := 0; step < maxSteps; step++ {
+		if step > 0 {
+			PruneOldVisionMessages(messages, 2)
+		}
+		defs := e.Tools.DefinitionsFor(tc.LoadedGroups, nil)
+		resp, err := e.LLM.Chat(ctx, llm.ChatRequest{
+			SystemPrompt: systemPrompt,
+			Messages:     messages,
+			Tools:        defs,
+		})
+		if err != nil {
+			report.Elapsed = time.Since(started)
+			return report, err
+		}
+		report.ProviderName = resp.ProviderName
+		report.Model = resp.Model
+		report.PromptTokens += resp.Usage.PromptTokens
+		report.CachedTokens += resp.Usage.CachedPromptTokens()
+		report.TotalTokens += resp.Usage.TotalTokens
+		if strings.TrimSpace(resp.Content) != "" {
+			report.Thought = strings.TrimSpace(resp.Content)
+		}
+
+		if len(resp.ToolCalls) == 0 {
+			break
+		}
+
+		wireCalls := make([]llm.WireToolCall, 0, len(resp.ToolCalls))
+		for _, call := range resp.ToolCalls {
+			wireCalls = append(wireCalls, call.ToWire())
+			report.CalledTools = append(report.CalledTools, call.Name)
+		}
+		messages = append(messages, llm.Message{
+			Role:      "assistant",
+			Content:   resp.Content,
+			ToolCalls: wireCalls,
+		})
+
+		results := e.Tools.ExecuteBatch(ctx, tc, resp.ToolCalls, nil)
+		endTurn := true
+		for i, call := range resp.ToolCalls {
+			if !results[i].EndTurn {
+				endTurn = false
+			}
+			messages = append(messages, llm.Message{
+				Role:       "tool",
+				ToolCallID: call.ID,
+				Name:       call.Name,
+				Content:    results[i].Output,
+			})
+		}
+		if endTurn {
+			break
+		}
+	}
+
+	// Commit ONLY clean assistant replies (and compact 1-line tool folds if any) to Layer-1 history.
+	// Layer-2 recalled diaries, jargons, and verbose tool outputs are NEVER written into events.
+	var persistParts []string
+	if len(tc.ToolFoldNotes) > 0 {
+		persistParts = append(persistParts, strings.Join(tc.ToolFoldNotes, "；"))
+	}
+	if len(tc.SentBubbles) > 0 {
+		persistParts = append(persistParts, strings.Join(tc.SentBubbles, " "))
+	}
+	if len(persistParts) > 0 {
+		_, _ = e.Store.AppendEvent(memory.HistoryEvent{
+			ID:        fmt.Sprintf("asst-%d", time.Now().UnixNano()),
+			Source:    primary.Source,
+			Channel:   channel,
+			Role:      "assistant",
+			ActorName: e.Config.Name,
+			Kind:      "message",
+			Content:   strings.Join(persistParts, "\n"),
+			Timestamp: time.Now().UTC(),
+		})
+	}
+
+	report.SentBubbles = tc.SentBubbles
+	report.SentMemes = tc.SentMemes
+
+	// Check Epoch diary archival watermark.
+	if archived, aerr := e.ArchiveChannelDiaries(ctx, channel, false); aerr == nil && archived > 0 {
+		report.ArchivedCount = archived
+	}
+	report.Elapsed = time.Since(started)
+	return report, nil
+}

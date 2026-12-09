@@ -17,6 +17,11 @@
 - **暂不做 WebUI**；`SOUL.md` 严禁工具改写；写 `NOTEBOOK.md` / `memory/**/*.md` 强制字数上限并在 `.snapshots/` 留备份。
 
 ## 验证命令与当前进度
-- `export PATH="/home/asumi/.local/go/bin:$PATH" && go test -v ./... && CGO_ENABLED=0 go build -o bin/snowball ./cmd/snowball`
-- **M0 已完成（2026-12-09）**：Go 1.24.13 安装、仓库骨架、`internal/memory` 双池检索 + 单元单测通过、7,116 条日记与黑话/小本本无损迁移、FP32 ONNX 导出（1.000000 精度）与端到端 37–47ms 真实检索验证。
-- **下一步（M1）**：多 Provider 故障转移 LLM 客户端 + 三层 Prefix-Safe 上下文 + 微切片 Epoch 写日记 + 凌晨整理引擎 + `send_message` + `snowball chat` 终端试聊。
+- `export PATH="/home/asumi/.local/go/bin:$PATH" && go vet ./... && go test -v ./... && CGO_ENABLED=0 go build -o bin/snowball ./cmd/snowball`
+- **M0 已完成（`b5375f0`，2026-12-09）**：Go 1.24.13 安装、仓库骨架、`internal/memory` 双池检索、7,116 条日记与黑话/小本本无损迁移、无损 FP32 ONNX 导出与 37–47ms 真实检索验证。
+- **M1 已完成（2026-12-09）**：
+  - `internal/config`：YAML 配置 + `${ENV_VAR}` 展开 + 有序多 Provider 队列配置（附 `config.example.yaml`）。
+  - `internal/llm`：OpenAI-Compat 流式 SSE + 多渠道熔断顺延（120s 恢复）+ `/切换` + 非视觉节点自动降级 + `CachedPromptTokens` 跨厂商解析。
+  - `internal/jargon`：群黑话内存缓存 + 零 LLM 机械匹配（本群优先，不含 `style_habits`）。
+  - `internal/core` + `internal/tools`：Prefix-Safe 三层上下文构建器（`BuildStaticSystemPrompt` + `BuildEpochMessages` + `PruneOldVisionMessages`）、水位线防复读微切片写日记（`ArchiveChannelDiaries`）、凌晨静默整理（`RunDailyConsolidation`，硬排除 `send_message`）、核心内置工具（`send_message`/`search_diary`/`memory_*`/`load_tools`）与 `snowball chat` 终端交互试聊（支持 `/状态` `/切换` `/日记` `/整理` `/退出`）。
+- **下一步（M2）**：`RhythmGuard`（精力值 × 生物钟 × 话题激素 × Albedo 双态防刷屏）、`activeTurnInbox` 回合内续接、NapCat OneBot v11 WS 适配器、群开关持久化（默认休眠）、群聊指令（`/开启 /关闭 /切换 /查询`）、表情包与后台黑话学习。

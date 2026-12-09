@@ -1,0 +1,211 @@
+package core
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"snowball/internal/llm"
+	"snowball/internal/memory"
+)
+
+// BuildStaticSystemPrompt builds Layer 0: a strictly static, channel-scoped system prompt.
+// Invariant: NEVER include timestamps, per-turn RAG diaries, or per-turn jargon hints here,
+// so upstream Prompt/KV Cache stays warm (~99% hit rate) across turns.
+func (e *Engine) BuildStaticSystemPrompt(channel string) string {
+	var sections []string
+
+	if soul := e.Seed.ReadSoul(); soul != "" {
+		sections = append(sections, soul)
+	} else {
+		sections = append(sections, fmt.Sprintf("你是 %s，主人 %s 最亲近的电子妹妹与小管家。", e.Config.Name, e.Config.MasterName))
+	}
+
+	if nb := e.Seed.ReadNotebook(); nb != "" {
+		sections = append(sections, nb)
+	}
+
+	// Channel-scoped permanent Markdown archive: group chats load only their own group file;
+	// private/CLI chats load master profile instead.
+	if gid, ok := extractGroupID(channel); ok {
+		if gdoc := e.Seed.ReadGroupMemory(gid); gdoc != "" {
+			sections = append(sections, gdoc)
+		}
+	} else {
+		if masterDoc := e.Seed.ReadPersonMemory("master"); masterDoc != "" {
+			sections = append(sections, masterDoc)
+		}
+	}
+
+	if ongoing := e.Seed.ReadOngoing(); ongoing != "" {
+		sections = append(sections, ongoing)
+	}
+
+	var env strings.Builder
+	env.WriteString("# 运行约定\n")
+	env.WriteString("- 对外说话必须调用 `send_message`（可拆多气泡，可按情绪附带 `meme`）；直接输出的普通正文仅作内心思考与布局，不会发给任何人。\n")
+	env.WriteString("- 觉得群里闲聊不需要接话时，不调用 `send_message` 即静默旁听。\n")
+	env.WriteString("- 如需回忆更早的往事，可调用 `search_diary`；只有真正珍贵且值得长期记住的新约定/心愿，才用 `memory_write` 更新 `NOTEBOOK.md` 或档案。")
+	if groups := e.Tools.DeferredGroups(); len(groups) > 0 {
+		env.WriteString("\n- 按需扩展工具包（需要时先调 `load_tools(groups=[...])` 挂载）：")
+		for _, g := range groups {
+			env.WriteString(fmt.Sprintf("\n  - `%s`：%s", g.Name, g.Summary))
+		}
+	}
+	sections = append(sections, env.String())
+
+	return strings.Join(sections, "\n\n")
+}
+
+// BuildEpochMessages builds Layer 1 (frozen clean history since epoch_start_seq)
+// plus Layer 2 (transient per-turn user message carrying timestamp, Top-K recalled diaries,
+// matched group jargons, and the new incoming batch).
+func (e *Engine) BuildEpochMessages(
+	channel string,
+	epochHistory []memory.HistoryEvent,
+	batch []Event,
+	recalled []memory.SearchHit,
+	jargonHint string,
+	now time.Time,
+) []llm.Message {
+	msgs := make([]llm.Message, 0, len(epochHistory)+1)
+	loc := e.Config.Location()
+
+	// Layer 1: Frozen byte-stable dialogue history within the current cache epoch.
+	for _, h := range epochHistory {
+		if h.Role == "assistant" {
+			msgs = append(msgs, llm.Message{
+				Role:    "assistant",
+				Content: h.Content,
+			})
+			continue
+		}
+		who := h.ActorName
+		if who == "" {
+			who = h.ActorID
+		}
+		ts := h.Timestamp.In(loc).Format("01-02 15:04")
+		msgs = append(msgs, llm.Message{
+			Role:    "user",
+			Content: fmt.Sprintf("[%s] %s: %s", ts, who, h.Content),
+		})
+	}
+
+	// Layer 2: Transient tail-only context block (NEVER persisted back into Layer 1).
+	var tail strings.Builder
+	tail.WriteString(fmt.Sprintf("[当前时间: %s | 通道: %s]", now.In(loc).Format("2006-01-02 15:04 Mon"), channel))
+
+	if len(recalled) > 0 {
+		tail.WriteString("\n\n【潜意识闪回（相关往事日记，自然融入记忆即可，勿生硬复述）】")
+		for _, h := range recalled {
+			prefix := ""
+			if h.Entry.Title != "" {
+				prefix = fmt.Sprintf("《%s》", h.Entry.Title)
+			}
+			body := strings.ReplaceAll(strings.TrimSpace(h.Entry.Content), "\n", " ")
+			tail.WriteString(fmt.Sprintf("\n- %s%s", prefix, body))
+		}
+	}
+
+	if strings.TrimSpace(jargonHint) != "" {
+		tail.WriteString("\n\n" + strings.TrimSpace(jargonHint))
+	}
+
+	tail.WriteString("\n\n【本轮新消息】")
+	var imagePaths []string
+	for _, ev := range batch {
+		who := ev.Actor.Name
+		if who == "" {
+			who = ev.Actor.ID
+		}
+		line := strings.TrimSpace(ev.Content)
+		if ev.ReplyToSummary != "" {
+			line = fmt.Sprintf("(回复:%s) %s", ev.ReplyToSummary, line)
+		}
+		for _, m := range ev.Media {
+			switch m.Kind {
+			case "image":
+				if m.Path != "" {
+					imagePaths = append(imagePaths, m.Path)
+				}
+				if m.Caption != "" {
+					line += fmt.Sprintf(" [图片:%s]", m.Caption)
+				}
+			case "sticker":
+				if m.Caption != "" {
+					line += fmt.Sprintf(" [表情包:%s]", m.Caption)
+				} else {
+					line += " [表情包]"
+				}
+			case "file":
+				line += fmt.Sprintf(" [文件:%s]", m.Name)
+			}
+		}
+		tail.WriteString(fmt.Sprintf("\n%s: %s", who, strings.TrimSpace(line)))
+	}
+
+	if len(imagePaths) > 0 {
+		parts := []llm.ContentPart{{Type: "text", Text: tail.String()}}
+		for _, p := range imagePaths {
+			parts = append(parts, llm.ContentPart{Type: "image_url", ImageURL: &llm.ImageURL{URL: p}})
+		}
+		msgs = append(msgs, llm.Message{Role: "user", Content: parts})
+	} else {
+		msgs = append(msgs, llm.Message{Role: "user", Content: tail.String()})
+	}
+	return msgs
+}
+
+// PruneOldVisionMessages folds inline image parts in earlier user messages during multi-step tool turns,
+// keeping only the most recent keepLast multimodal messages intact so token bills never snowball.
+func PruneOldVisionMessages(msgs []llm.Message, keepLast int) {
+	if keepLast < 1 {
+		keepLast = 1
+	}
+	var mediaIdx []int
+	for i, m := range msgs {
+		if m.Role != "user" {
+			continue
+		}
+		parts, ok := m.Content.([]llm.ContentPart)
+		if !ok {
+			continue
+		}
+		for _, p := range parts {
+			if p.Type == "image_url" && p.ImageURL != nil {
+				mediaIdx = append(mediaIdx, i)
+				break
+			}
+		}
+	}
+	if len(mediaIdx) <= keepLast {
+		return
+	}
+	for _, idx := range mediaIdx[:len(mediaIdx)-keepLast] {
+		parts := msgs[idx].Content.([]llm.ContentPart)
+		var folded []string
+		for _, p := range parts {
+			switch p.Type {
+			case "text":
+				if s := strings.TrimSpace(p.Text); s != "" {
+					folded = append(folded, s)
+				}
+			case "image_url":
+				if p.ImageURL != nil && !strings.HasPrefix(p.ImageURL.URL, "data:") && p.ImageURL.URL != "" {
+					folded = append(folded, fmt.Sprintf("（较早步骤已查看图片：%s）", filepath.Base(p.ImageURL.URL)))
+				} else {
+					folded = append(folded, "（较早步骤已查看图片）")
+				}
+			}
+		}
+		msgs[idx].Content = strings.Join(folded, "\n")
+	}
+}
+
+func extractGroupID(channel string) (string, bool) {
+	if strings.HasPrefix(channel, "qq:group:") {
+		return strings.TrimPrefix(channel, "qq:group:"), true
+	}
+	return "", false
+}

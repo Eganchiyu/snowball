@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"flag"
 	"fmt"
@@ -8,7 +9,12 @@ import (
 	"strings"
 	"time"
 
+	"snowball/internal/config"
+	"snowball/internal/core"
+	"snowball/internal/jargon"
+	"snowball/internal/llm"
 	"snowball/internal/memory"
+	"snowball/internal/tools"
 )
 
 func main() {
@@ -22,6 +28,8 @@ func main() {
 		runStats(os.Args[2:])
 	case "search":
 		runSearch(os.Args[2:])
+	case "chat":
+		runChat(os.Args[2:])
 	default:
 		usage()
 		os.Exit(2)
@@ -29,9 +37,10 @@ func main() {
 }
 
 func usage() {
-	fmt.Println("Snowball CLI (M0)")
+	fmt.Println("Snowball CLI (M1)")
 	fmt.Println("  snowball stats  [-seed ./seed]")
 	fmt.Println("  snowball search [-seed ./seed] [-embed http://127.0.0.1:18781] [-chat <gid>] [-k 5] <query>")
+	fmt.Println("  snowball chat   [-config ./config.yaml] [-seed ./seed] [-channel cli:master]")
 }
 
 func runStats(args []string) {
@@ -51,13 +60,19 @@ func runStats(args []string) {
 	defer st.Close()
 	loadDur := time.Since(t0)
 
-	diaries, vecs, jargons, stickers, err := st.Stats()
+	diaries, vecs, jargonsCount, stickers, err := st.Stats()
 	if err != nil {
 		fatal(err)
 	}
+	jm, _ := jargon.NewMatcher(st.DB())
+	activeJargons := 0
+	if jm != nil {
+		activeJargons = jm.Count()
+	}
+
 	fmt.Printf("Seed: %s (loaded %d vectors into RAM in %v)\n", seed.Dir, vecs, loadDur.Round(time.Millisecond))
 	fmt.Printf("  - diaries      : %d (with vectors: %d)\n", diaries, vecs)
-	fmt.Printf("  - jargons      : %d\n", jargons)
+	fmt.Printf("  - jargons      : %d total (%d active)\n", jargonsCount, activeJargons)
 	fmt.Printf("  - sticker_cache: %d\n", stickers)
 	fmt.Printf("  - markdown     : %v\n", seed.ListNotes())
 }
@@ -103,6 +118,141 @@ func runSearch(args []string) {
 			preview = string(rs[:120]) + "..."
 		}
 		fmt.Printf("#%d %s\n   %s\n\n", i+1, h.Debug, preview)
+	}
+}
+
+type cliSender struct {
+	name string
+}
+
+func (c *cliSender) Send(_ context.Context, msg core.OutboundMessage) error {
+	for _, b := range msg.Bubbles {
+		fmt.Printf("\n%s: %s\n", c.name, b)
+	}
+	if msg.Meme != "" {
+		fmt.Printf("%s: [表情包:%s]\n", c.name, msg.Meme)
+	}
+	return nil
+}
+
+func runChat(args []string) {
+	fs := flag.NewFlagSet("chat", flag.ExitOnError)
+	cfgPath := fs.String("config", "./config.yaml", "path to config.yaml")
+	seedOverride := fs.String("seed", "", "optional seed directory override")
+	channel := fs.String("channel", "cli:master", "channel id (e.g. cli:master or qq:group:1057020972)")
+	showThought := fs.Bool("thought", false, "print internal thought before reply")
+	_ = fs.Parse(args)
+
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		fatal(fmt.Errorf("加载配置失败（可复制 config.example.yaml 为 config.yaml）: %w", err))
+	}
+	if strings.TrimSpace(*seedOverride) != "" {
+		cfg.SeedDir = *seedOverride
+	}
+	if len(cfg.Providers) == 0 {
+		fatal(fmt.Errorf("config.yaml 中未配置任何 providers"))
+	}
+
+	seed, err := memory.OpenSeed(cfg.SeedDir)
+	if err != nil {
+		fatal(err)
+	}
+	var emb memory.Embedder = memory.NoopEmbedder{}
+	if strings.TrimSpace(cfg.Memory.EmbedURL) != "" {
+		emb = memory.NewHTTPEmbedder(cfg.Memory.EmbedURL, time.Duration(cfg.Memory.EmbedTimeoutMs)*time.Millisecond)
+	}
+	st, err := memory.OpenStore(seed.Dir, emb)
+	if err != nil {
+		fatal(err)
+	}
+	defer st.Close()
+
+	jm, _ := jargon.NewMatcher(st.DB())
+	llmClient := llm.NewClient(cfg.Providers, cfg.LLM)
+	eng := core.NewEngine(cfg, seed, st, jm, llmClient, &cliSender{name: cfg.Name})
+	tools.RegisterBuiltin(eng)
+
+	fmt.Printf("Snowball 终端试聊已启动 | 频道=%s | 线路=%s | 指令: /状态 /切换 [目标] /日记 /整理 /退出\n",
+		*channel, llmClient.ActiveSummary())
+
+	scanner := bufio.NewScanner(os.Stdin)
+	for {
+		fmt.Printf("\n%s> ", cfg.MasterName)
+		if !scanner.Scan() {
+			break
+		}
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		switch {
+		case line == "/退出" || line == "/exit" || line == "/quit":
+			return
+		case line == "/状态" || line == "/查询":
+			diaries, vecs, _, _, _ := st.Stats()
+			ep, _ := st.GetChannelEpoch(*channel)
+			fmt.Printf("线路: %s | 日记: %d (向量:%d) | EpochStartSeq=%d | LastDiarySeq=%d\n",
+				llmClient.ActiveSummary(), diaries, vecs, ep.EpochStartSeq, ep.LastDiaryEventSeq)
+			continue
+		case strings.HasPrefix(line, "/切换"):
+			target := strings.TrimSpace(strings.TrimPrefix(line, "/切换"))
+			p, serr := llmClient.Switch(target)
+			if serr != nil {
+				fmt.Printf("切换失败: %v\n", serr)
+			} else {
+				fmt.Printf("已切换主线路 -> %s (%s)\n", p.Name, p.Model)
+			}
+			continue
+		case line == "/日记":
+			n, derr := eng.ArchiveChannelDiaries(context.Background(), *channel, true)
+			if derr != nil {
+				fmt.Printf("写日记失败: %v\n", derr)
+			} else {
+				fmt.Printf("已增量生成 %d 则微切片日记。\n", n)
+			}
+			continue
+		case line == "/整理":
+			rep, cerr := eng.RunDailyConsolidation(context.Background(), 24*time.Hour)
+			if cerr != nil {
+				fmt.Printf("整理失败: %v\n", cerr)
+			} else if rep.SkippedReason != "" {
+				fmt.Printf("整理跳过: %s\n", rep.SkippedReason)
+			} else {
+				fmt.Printf("凌晨静默整理完成 | 审阅日记=%d | 工具=%v | 摘要=%s\n",
+					rep.DiariesReviewed, rep.ToolCalls, rep.Summary)
+			}
+			continue
+		}
+
+		rep, err := eng.ProcessTurn(context.Background(), []core.Event{{
+			ID:              fmt.Sprintf("cli-%d", time.Now().UnixNano()),
+			Source:          "cli",
+			Channel:         *channel,
+			Actor:           core.Actor{ID: cfg.MasterID, Name: cfg.MasterName, IsMaster: true},
+			Kind:            "message",
+			Content:         line,
+			AddressedToSelf: true,
+			Timestamp:       time.Now().UTC(),
+		}})
+		if err != nil {
+			fmt.Printf("调用失败: %v\n", err)
+			continue
+		}
+		if *showThought && rep.Thought != "" {
+			fmt.Printf("[思考] %s\n", rep.Thought)
+		}
+		hitRate := 0.0
+		if rep.PromptTokens > 0 {
+			hitRate = float64(rep.CachedTokens) * 100.0 / float64(rep.PromptTokens)
+		}
+		fmt.Printf("[meta] 线路=%s(%s) | 耗时=%v | 召回=%d | Prompt=%d (Cache=%d / %.1f%%) | 工具=%v",
+			rep.ProviderName, rep.Model, rep.Elapsed.Round(time.Millisecond),
+			rep.RecalledCount, rep.PromptTokens, rep.CachedTokens, hitRate, rep.CalledTools)
+		if rep.ArchivedCount > 0 {
+			fmt.Printf(" | 自动归档微日记=%d", rep.ArchivedCount)
+		}
+		fmt.Println()
 	}
 }
 

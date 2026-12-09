@@ -1,0 +1,209 @@
+package core_test
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"snowball/internal/config"
+	"snowball/internal/core"
+	"snowball/internal/llm"
+	"snowball/internal/memory"
+	"snowball/internal/tools"
+)
+
+type recordedSender struct {
+	sent []core.OutboundMessage
+}
+
+func (r *recordedSender) Send(_ context.Context, msg core.OutboundMessage) error {
+	r.sent = append(r.sent, msg)
+	return nil
+}
+
+type scriptedLLM struct {
+	requests []llm.ChatRequest
+	handler  func(idx int, req llm.ChatRequest) llm.ChatResponse
+}
+
+func (s *scriptedLLM) Chat(_ context.Context, req llm.ChatRequest) (llm.ChatResponse, error) {
+	idx := len(s.requests)
+	s.requests = append(s.requests, req)
+	return s.handler(idx, req), nil
+}
+
+func TestPrefixSafeInvariantAndEpochMicroDiary(t *testing.T) {
+	dir := t.TempDir()
+	seed, err := memory.OpenSeed(dir)
+	if err != nil {
+		t.Fatalf("OpenSeed: %v", err)
+	}
+	_ = seed.WriteNote("NOTEBOOK.md", "# 小本本\n爱、信任、自由。")
+	_ = seed.WriteNote("memory/groups/1057020972.md", "# 群档案：测试群\n大家经常一起折腾项目。")
+
+	st, err := memory.OpenStore(dir, memory.NoopEmbedder{})
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	defer st.Close()
+
+	// Pre-seed one historical diary so Layer-2 recall fires during Turn 1.
+	ctx := context.Background()
+	_ = st.SaveDiary(ctx, memory.DiaryEntry{
+		ID:        "old_1",
+		ChatID:    "1057020972",
+		Title:     "哥哥买小鱼干",
+		Content:   "【日记(2026-12-01 12:00)】：\n哥哥答应发奖金给 Yuki 买好多小鱼干。",
+		CreatedTS: float64(time.Now().Unix()),
+	})
+
+	cfg := config.Default()
+	cfg.Epoch.DiaryTriggerMessages = 4 // Trigger archival right after Turn 2 (2 user + 2 assistant = 4)
+	cfg.Epoch.KeepAfterArchive = 2
+
+	sender := &recordedSender{}
+	mockLLM := &scriptedLLM{
+		handler: func(idx int, req llm.ChatRequest) llm.ChatResponse {
+			switch idx {
+			case 0:
+				return llm.ChatResponse{
+					Content: "内心小剧场：哥哥提小鱼干了，先逗逗他",
+					ToolCalls: []llm.ToolCall{{
+						ID:        "c1",
+						Name:      "send_message",
+						Arguments: json.RawMessage(`{"bubbles":["哥哥终于想起小鱼干啦？"],"meme":"开心"}`),
+					}},
+					Usage: llm.Usage{PromptTokens: 2000, PromptCacheHit: 1800},
+				}
+			case 1:
+				return llm.ChatResponse{
+					Content: "内心小剧场：继续撒娇",
+					ToolCalls: []llm.ToolCall{{
+						ID:        "c2",
+						Name:      "send_message",
+						Arguments: json.RawMessage(`{"bubbles":["那我要双份三文鱼味的！"]}`),
+					}},
+					Usage: llm.Usage{PromptTokens: 2200, PromptCacheHit: 2050},
+				}
+			default:
+				// Micro-sliced diary generation triggered automatically after Turn 2.
+				return llm.ChatResponse{
+					Content: `[{"title":"向哥哥讨要双份小鱼干","people":["哥哥"],"mood":"嘴馋得意","entry":"哥哥聊起小鱼干，我趁机撒娇要了双份三文鱼味的。"}]`,
+				}
+			}
+		},
+	}
+
+	eng := core.NewEngine(cfg, seed, st, nil, mockLLM, sender)
+	tools.RegisterBuiltin(eng)
+
+	t1 := time.Date(2026, 12, 9, 17, 0, 0, 0, cfg.Location())
+	rep1, err := eng.ProcessTurn(ctx, []core.Event{{
+		ID:        "u1",
+		Source:    "qq",
+		Channel:   "qq:group:1057020972",
+		Actor:     core.Actor{ID: "737337230", Name: "哥哥", IsMaster: true},
+		Kind:      "message",
+		Content:   "小鱼干买回来了吗",
+		Timestamp: t1,
+	}})
+	if err != nil {
+		t.Fatalf("Turn 1: %v", err)
+	}
+	if rep1.RecalledCount == 0 || len(sender.sent) != 1 || sender.sent[0].Meme != "开心" {
+		t.Fatalf("unexpected Turn 1 report/sender: %+v %+v", rep1, sender.sent)
+	}
+
+	rep2, err := eng.ProcessTurn(ctx, []core.Event{{
+		ID:        "u2",
+		Source:    "qq",
+		Channel:   "qq:group:1057020972",
+		Actor:     core.Actor{ID: "737337230", Name: "哥哥", IsMaster: true},
+		Kind:      "message",
+		Content:   "想要什么口味的",
+		Timestamp: t1.Add(time.Minute),
+	}})
+	if err != nil {
+		t.Fatalf("Turn 2: %v", err)
+	}
+	if rep2.ArchivedCount != 1 {
+		t.Fatalf("expected 1 micro-diary archived at Epoch watermark, got %d", rep2.ArchivedCount)
+	}
+
+	// Verify Prefix-Safe Invariant #1: Layer-0 SystemPrompt is byte-identical across Turn 1 and Turn 2.
+	if mockLLM.requests[0].SystemPrompt != mockLLM.requests[1].SystemPrompt {
+		t.Fatalf("Layer-0 SystemPrompt mutated between turns (KV cache broken!)")
+	}
+	if strings.Contains(mockLLM.requests[0].SystemPrompt, "潜意识闪回") {
+		t.Fatalf("Layer-2 recalled diaries leaked into Layer-0 SystemPrompt")
+	}
+
+	// Verify Prefix-Safe Invariant #2: Layer-1 history in Turn 2 contains ONLY clean dialogue (no RAG block).
+	turn2Msgs := mockLLM.requests[1].Messages
+	if len(turn2Msgs) != 3 { // [u1, a1, Layer-2 u2]
+		t.Fatalf("expected 3 messages in Turn 2 (2 Layer-1 + 1 Layer-2), got %d", len(turn2Msgs))
+	}
+	if strings.Contains(turn2Msgs[0].Content.(string), "潜意识闪回") {
+		t.Fatalf("Layer-2 RAG tail leaked into persisted Layer-1 history!")
+	}
+
+	// Verify Watermark Invariant: re-running archival without new messages writes 0 duplicates.
+	dupCount, err := eng.ArchiveChannelDiaries(ctx, "qq:group:1057020972", true)
+	if err != nil || dupCount != 0 {
+		t.Fatalf("expected 0 duplicate diaries on watermark re-check, got %d err=%v", dupCount, err)
+	}
+}
+
+func TestDailyConsolidationExcludesSendMessage(t *testing.T) {
+	dir := t.TempDir()
+	seed, _ := memory.OpenSeed(dir)
+	_ = seed.WriteNote("memory/groups/1057020972.md", "# 群档案：测试群\n旧内容。")
+	st, _ := memory.OpenStore(dir, memory.NoopEmbedder{})
+	defer st.Close()
+
+	ctx := context.Background()
+	_ = st.SaveDiary(ctx, memory.DiaryEntry{
+		ID:        "today_1",
+		ChatID:    "1057020972",
+		Title:     "Snowball 诞生日",
+		Content:   "【日记(2026-12-09 16:40)】：\n哥哥用 Go 给人家造了新心脏 Snowball。",
+		CreatedTS: float64(time.Now().Unix()),
+	})
+
+	mockLLM := &scriptedLLM{
+		handler: func(idx int, req llm.ChatRequest) llm.ChatResponse {
+			// Verify send_message is strictly excluded from tool definitions during consolidation.
+			for _, td := range req.Tools {
+				if td.Function.Name == "send_message" {
+					t.Errorf("send_message must NEVER be exposed during silent consolidation")
+				}
+			}
+			if idx == 0 {
+				return llm.ChatResponse{
+					ToolCalls: []llm.ToolCall{{
+						ID:        "m1",
+						Name:      "memory_write",
+						Arguments: json.RawMessage(`{"path":"memory/groups/1057020972.md","content":"# 群档案：测试群\n哥哥用 Go 打造了新心脏 Snowball。"}`),
+					}},
+				}
+			}
+			return llm.ChatResponse{Content: "已完成静默整理。"}
+		},
+	}
+
+	eng := core.NewEngine(config.Default(), seed, st, nil, mockLLM, &recordedSender{})
+	tools.RegisterBuiltin(eng)
+
+	rep, err := eng.RunDailyConsolidation(ctx, 24*time.Hour)
+	if err != nil {
+		t.Fatalf("RunDailyConsolidation: %v", err)
+	}
+	if rep.DiariesReviewed != 1 || len(rep.ToolCalls) != 1 {
+		t.Fatalf("unexpected consolidation report: %+v", rep)
+	}
+	if !strings.Contains(seed.ReadGroupMemory("1057020972"), "Snowball") {
+		t.Fatalf("expected group archive updated by consolidation")
+	}
+}

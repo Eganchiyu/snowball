@@ -1,0 +1,43 @@
+name: "Yuki"
+master_name: "池宇健"
+master_id: "737337230"
+seed_dir: "./seed"
+timezone: "Asia/Shanghai"
+
+# 有序多 Provider 故障转移队列（任一节点失败熔断 120s 自动顺延；/切换 可运行时热切）
+providers:
+  - name: "primary"
+    base_url: "https://api.deepseek.com/v1"
+    api_key: "${DEEPSEEK_API_KEY}"
+    model: "deepseek-chat"
+    native_vision: false
+  - name: "backup"
+    base_url: "https://generativelanguage.googleapis.com/v1beta/openai"
+    api_key: "${GEMINI_API_KEY}"
+    model: "gemini-2.5-flash"
+    native_vision: true
+
+llm:
+  timeout_seconds: 90
+  circuit_recovery_seconds: 120
+  temperature: 0.7
+  max_tokens: 1024
+  max_tool_steps: 12
+
+memory:
+  # 本地零 PyTorch ONNX Sidecar；未启动时自动优雅降级为纯 FTS5
+  embed_url: "http://127.0.0.1:18781"
+  embed_timeout_ms: 1500
+  recall_top_k: 5
+  consolidate_hour: 3
+
+epoch:
+  # 冻结历史水位线：每满 30 条未归档对话触发一次微切片写日记，并推进 Epoch 保留最近 8 条
+  diary_trigger_messages: 30
+  keep_after_archive: 8
+  time_split_hours: 4
+
+jargon:
+  enabled: true
+  max_inject: 6
+  max_inject_chars: 450
