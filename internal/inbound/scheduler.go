@@ -94,6 +94,19 @@ func (b *Bus) tick(ctx context.Context, now time.Time) {
 	}
 }
 
+func (b *Bus) hasSubscription(subID string) bool {
+	subID = strings.TrimSpace(subID)
+	if subID == "daily_diary_poster" || subID == "daily-diary-poster" {
+		return true
+	}
+	for _, sub := range b.Config.Inbound.Subscriptions {
+		if sub.ID == subID {
+			return true
+		}
+	}
+	return false
+}
+
 // TriggerByID manually executes a configured subscription (or built-in "daily_diary_poster" ad-hoc).
 func (b *Bus) TriggerByID(ctx context.Context, subID, channelOverride string) (TriggerResult, error) {
 	subID = strings.TrimSpace(subID)

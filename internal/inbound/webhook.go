@@ -126,14 +126,30 @@ func (b *Bus) handleEvent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if subID := strings.TrimSpace(req.TriggerSubscription); subID != "" {
-		res, err := b.TriggerByID(r.Context(), subID, strings.TrimSpace(req.Channel))
-		if err != nil {
-			writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+		chOverride := strings.TrimSpace(req.Channel)
+		if !b.hasSubscription(subID) {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": fmt.Sprintf("subscription %q not found", subID)})
 			return
 		}
+		go func() {
+			bgCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			res, err := b.TriggerByID(bgCtx, subID, chOverride)
+			if err != nil {
+				b.Logger.Warn("[INBOUND] async trigger failed", "sub", subID, "err", err)
+				return
+			}
+			b.Logger.Info("[INBOUND] async trigger completed",
+				"sub", subID,
+				"dispatched", len(res.Dispatched),
+				"skipped", len(res.Skipped),
+				"errors", len(res.Errors),
+			)
+		}()
 		writeJSON(w, http.StatusAccepted, map[string]any{
-			"status": "triggered",
-			"result": res,
+			"status":          "queued",
+			"subscription_id": subID,
+			"channel":         chOverride,
 		})
 		return
 	}
