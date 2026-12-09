@@ -19,9 +19,12 @@
 ## 验证命令与当前进度
 - `export PATH="/home/asumi/.local/go/bin:$PATH" && go vet ./... && go test -v ./... && CGO_ENABLED=0 go build -o bin/snowball ./cmd/snowball`
 - **M0 已完成（`b5375f0`，2026-12-09）**：Go 1.24.13 安装、仓库骨架、`internal/memory` 双池检索、7,116 条日记与黑话/小本本无损迁移、无损 FP32 ONNX 导出与 37–47ms 真实检索验证。
-- **M1 已完成（2026-12-09）**：
-  - `internal/config`：YAML 配置 + `${ENV_VAR}` 展开 + 有序多 Provider 队列配置（附 `config.example.yaml`）。
-  - `internal/llm`：OpenAI-Compat 流式 SSE + 多渠道熔断顺延（120s 恢复）+ `/切换` + 非视觉节点自动降级 + `CachedPromptTokens` 跨厂商解析。
-  - `internal/jargon`：群黑话内存缓存 + 零 LLM 机械匹配（本群优先，不含 `style_habits`）。
-  - `internal/core` + `internal/tools`：Prefix-Safe 三层上下文构建器（`BuildStaticSystemPrompt` + `BuildEpochMessages` + `PruneOldVisionMessages`）、水位线防复读微切片写日记（`ArchiveChannelDiaries`）、凌晨静默整理（`RunDailyConsolidation`，硬排除 `send_message`）、核心内置工具（`send_message`/`search_diary`/`memory_*`/`load_tools`）与 `snowball chat` 终端交互试聊（支持 `/状态` `/切换` `/日记` `/整理` `/退出`）。
-- **下一步（M2）**：`RhythmGuard`（精力值 × 生物钟 × 话题激素 × Albedo 双态防刷屏）、`activeTurnInbox` 回合内续接、NapCat OneBot v11 WS 适配器、群开关持久化（默认休眠）、群聊指令（`/开启 /关闭 /切换 /查询`）、表情包与后台黑话学习。
+- **M1 已完成（`b5375f0` -> `b5d17c5`，2026-12-09）**：多 Provider 故障转移客户端、Prefix-Safe 三层上下文、水位线微切片写日记、凌晨静默整理、零 LLM 群黑话匹配与 `snowball chat`。
+- **M2 已完成（2026-12-09）**：
+  - `seed/SOUL.md` & `scripts/migrate_from_yuki.py`：一字不差迁入原版 Yuki `core/prompts.py::get_base_setting()` 核心人格与表达边界。
+  - `internal/core/rhythm_guard.go`：`RhythmGuard` 融合 Yuki 精力值 + 生物钟 + 话题激素（`rag_interest`）+ 主人偏爱与 Albedo 双态防刷屏（群开关默认休眠、搭档隔离与追问上限、纯表情包/`@别人`/Bot 防套娃/闭麦、`/查询` 一行状态简报）。
+  - `internal/core/{midturn,runtime}.go`：单写者统一事件循环、防抖聚合、`SplitBatchByMaster` 权限切片、`activeTurnInbox` 回合内续接、`CoalesceSameChannelMessages`、30s Ticker 驱动自唤醒与每日凌晨定时静默整理。
+  - `internal/jargon/miner.go`：随 Epoch 写日记异步触发的并发受限后台群黑话挖掘器（绝不学 `style_habits`）。
+  - `internal/channel/napcat/adapter.go`：OneBot v11 WS 适配器（断线重连、群/私聊消息与戳一戳、4 层合并转发展开、多气泡节奏发送、表情包抽样、0-LLM 快捷指令 `/开启 /关闭 /切换 /查询 /刷新 /日记 /整理`）。
+  - `internal/tools/builtin.go` & `cmd/snowball/main.go`：新增 `schedule_wake`/`cancel_wake`/`qq_poke` 与延迟加载工具组 `vision::capture_frame`（直连宿主机 8779 桥接，硬守群禁发原图），并支持 `snowball run` 常驻启动。
+- **下一步（M3）**：后台隔离分身 `spawn_task` + 标准 MCP 客户端（stdio/HTTP）将现有 Python 外设（`browser` / `phone` / `art_gacha`）作为极薄 MCP Sidecar 按需懒加载挂载。

@@ -5,10 +5,14 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"log/slog"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
+	"snowball/internal/channel/napcat"
 	"snowball/internal/config"
 	"snowball/internal/core"
 	"snowball/internal/jargon"
@@ -30,6 +34,8 @@ func main() {
 		runSearch(os.Args[2:])
 	case "chat":
 		runChat(os.Args[2:])
+	case "run":
+		runDaemon(os.Args[2:])
 	default:
 		usage()
 		os.Exit(2)
@@ -37,10 +43,11 @@ func main() {
 }
 
 func usage() {
-	fmt.Println("Snowball CLI (M1)")
+	fmt.Println("Snowball CLI (M2)")
+	fmt.Println("  snowball run    [-config ./config.yaml]")
+	fmt.Println("  snowball chat   [-config ./config.yaml] [-seed ./seed] [-channel cli:master] [-thought]")
 	fmt.Println("  snowball stats  [-seed ./seed]")
 	fmt.Println("  snowball search [-seed ./seed] [-embed http://127.0.0.1:18781] [-chat <gid>] [-k 5] <query>")
-	fmt.Println("  snowball chat   [-config ./config.yaml] [-seed ./seed] [-channel cli:master]")
 }
 
 func runStats(args []string) {
@@ -254,6 +261,93 @@ func runChat(args []string) {
 		}
 		fmt.Println()
 	}
+}
+
+func runDaemon(args []string) {
+	fs := flag.NewFlagSet("run", flag.ExitOnError)
+	cfgPath := fs.String("config", "./config.yaml", "path to config.yaml")
+	_ = fs.Parse(args)
+
+	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		fatal(err)
+	}
+	if len(cfg.Providers) == 0 {
+		fatal(fmt.Errorf("config.yaml 中未配置任何 providers"))
+	}
+
+	seed, err := memory.OpenSeed(cfg.SeedDir)
+	if err != nil {
+		fatal(err)
+	}
+	var emb memory.Embedder = memory.NoopEmbedder{}
+	if strings.TrimSpace(cfg.Memory.EmbedURL) != "" {
+		emb = memory.NewHTTPEmbedder(cfg.Memory.EmbedURL, time.Duration(cfg.Memory.EmbedTimeoutMs)*time.Millisecond)
+	}
+	st, err := memory.OpenStore(seed.Dir, emb)
+	if err != nil {
+		fatal(err)
+	}
+	defer st.Close()
+
+	groupState, err := st.LoadGroupState()
+	if err != nil {
+		fatal(err)
+	}
+	// Ensure all configured target groups exist in persisted state (defaulting to false / dormant).
+	changed := false
+	for _, gid := range cfg.NapCat.TargetGroups {
+		if _, ok := groupState[gid]; !ok {
+			groupState[gid] = false
+			changed = true
+		}
+	}
+	if changed {
+		_ = st.SaveGroupState(groupState)
+	}
+
+	jm, _ := jargon.NewMatcher(st.DB())
+	llmClient := llm.NewClient(cfg.Providers, cfg.LLM)
+	eng := core.NewEngine(cfg, seed, st, jm, llmClient, nil)
+	if cfg.Jargon.MiningEnabled && jm != nil {
+		miner := jargon.NewMiner(jm, llmClient)
+		eng.OnJargonMine = miner.MineAsync
+	}
+	guard := core.NewRhythmGuard(cfg, groupState)
+	rt := core.NewRuntime(eng, guard, logger)
+
+	var adapter *napcat.Adapter
+	if cfg.NapCat.Enabled {
+		adapter = napcat.NewAdapter(cfg, rt, llmClient, logger)
+		eng.Sender = adapter
+	}
+	tools.RegisterBuiltin(eng)
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	diaries, vecs, _, _, _ := st.Stats()
+	logger.Info("snowball initialized",
+		"seed", seed.Dir,
+		"diaries", diaries,
+		"vectors", vecs,
+		"provider", llmClient.ActiveSummary(),
+		"napcat", cfg.NapCat.Enabled,
+	)
+
+	if adapter != nil {
+		go func() {
+			if err := adapter.Run(ctx); err != nil && ctx.Err() == nil {
+				logger.Error("napcat adapter stopped", "err", err)
+			}
+		}()
+	}
+
+	if err := rt.Run(ctx); err != nil && ctx.Err() == nil {
+		fatal(err)
+	}
+	logger.Info("snowball shutdown cleanly")
 }
 
 func fatal(err error) {

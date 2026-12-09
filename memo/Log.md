@@ -10,4 +10,8 @@
 - **M1 最小可用对话内核完成**：
   - 落地 `internal/config`、`internal/llm`（流式 SSE + 多 Provider 熔断顺延 + `/切换` + 非视觉节点自动降级 + `CachedPromptTokens`）、`internal/jargon`（零 LLM 群黑话机械匹配）、`internal/memory/events.go`（干净事件历史与 Epoch 水位线）、`internal/core`（Prefix-Safe 三层上下文、水位线防复读微切片日记、凌晨静默整理、多步 ReAct 与视觉折叠）、`internal/tools`（`send_message`/`search_diary`/`memory_*`/`load_tools`）以及 `cmd/snowball chat` 终端试聊与 `config.example.yaml`。
   - 验证：`go vet ./...` 0 警告，`go test -v ./...` 6/6 全绿（覆盖跨轮 Layer-0 字节恒等不变式、Layer-2 尾注零污染、Epoch 微切片零复读、凌晨整理严禁外发、多渠道熔断降级），`CGO_ENABLED=0` 静态编译通过，热启动加载 7,116 条日记向量仅 `44 ms`。
-- **当前状态**：M0–M1 已验收提交，准备进入 **M2（RhythmGuard 精力×激素×防刷屏 + NapCat OneBot v11 + 群开关与指令 + 表情包）**。
+- **M2 完整群聊运行闭环完成**：
+  - 将原版 Yuki `core/prompts.py::get_base_setting()` 完整人格原文无损迁入 `seed/SOUL.md` 及迁移脚本。
+  - 实现 `RhythmGuard`（精力值 × 生物钟 × `rag_interest` 话题激素 × 主人偏爱 × 双态防刷屏）、`activeTurnInbox` 回合内续接、`Runtime` 单写者事件循环与防抖/合批/自唤醒/凌晨整理 Ticker、后台群黑话挖掘器 `jargon.Miner`、NapCat OneBot v11 WS 适配器（含 4 层合并转发展开、多气泡与表情包发送、0-LLM 快捷指令）、`schedule_wake`/`cancel_wake`/`qq_poke` 与 `vision::capture_frame`（直连 8779），新增 `snowball run` 常驻入口。
+  - 验证：`go vet ./...` 0 警告，`go test -v ./...` 8/8 全部通过，`CGO_ENABLED=0` 静态单文件构建成功。
+- **当前状态**：M0–M2 已验收提交（已具备连接 NapCat 实战上线能力），准备进入 **M3（`spawn_task` 后台分身 + 标准 MCP 客户端接入 `browser`/`phone`/`art_gacha` 外设）**。

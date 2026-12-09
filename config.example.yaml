@@ -1,8 +1,11 @@
 name: "Yuki"
+aliases: ["yuki", "雪球", "小雪"]
 master_name: "池宇健"
 master_id: "737337230"
 seed_dir: "./seed"
 timezone: "Asia/Shanghai"
+# 宿主机外置摄像头 + 屏幕同拍桥接（按需 load_tools(groups=["vision"]) 挂载）
+camera_bridge_url: "http://127.0.0.1:8779"
 
 # 有序多 Provider 故障转移队列（任一节点失败熔断 120s 自动顺延；/切换 可运行时热切）
 providers:
@@ -37,7 +40,39 @@ epoch:
   keep_after_archive: 8
   time_split_hours: 4
 
+# Yuki 精力值 × 生物钟 × 话题激素 × Albedo 防刷屏融合节律
+rhythm:
+  group_debounce_ms: 2800
+  private_debounce_ms: 1000
+  max_energy: 100
+  initial_energy: 75
+  min_active_energy: 25
+  reply_energy_cost: 12
+  energy_recover_per_min: 1.6
+  reply_threshold: 50
+  active_window_seconds: 45
+  partner_window_seconds: 90
+  max_partner_follow_ups: 3
+  max_unaddressed_replies: 1
+  max_bot_chain: 2
+  bot_chain_cooldown_seconds: 600
+  hush_minutes: 120
+  proactive_per_hour: 6
+  proactive_min_gap_seconds: 180
+
 jargon:
   enabled: true
+  mining_enabled: true
   max_inject: 6
   max_inject_chars: 450
+
+napcat:
+  enabled: true
+  ws_url: "ws://127.0.0.1:3001"
+  access_token: ""
+  self_id: "3580583831"
+  master_ids: ["737337230"]
+  known_bot_ids: ["3385516316", "3944787845"]
+  target_groups: ["1057020972"]
+  allow_all_private: true
+  bubble_gap_ms: 550

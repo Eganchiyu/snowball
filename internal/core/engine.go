@@ -42,7 +42,13 @@ type Engine struct {
 	Tools  *ToolRegistry
 	Sender Sender
 
-	turnMu sync.Mutex // single-writer serialization across turns
+	// Optional async callback invoked with clean dialogue text when Epoch archives diaries.
+	OnJargonMine func(chatID string, dialogueLines []string)
+
+	turnMu      sync.Mutex // single-writer serialization across turns
+	activeMu    sync.Mutex
+	activeTurn  *activeTurnInbox
+	onUnflushed func([]Event)
 }
 
 // NewEngine wires core dependencies without global singletons.
@@ -185,6 +191,19 @@ func (e *Engine) ProcessTurn(ctx context.Context, batch []Event) (TurnReport, er
 		maxSteps = 12
 	}
 
+	var actorIDs []string
+	for _, ev := range batch {
+		if ev.Actor.ID != "" && !ev.Actor.IsBot {
+			actorIDs = append(actorIDs, ev.Actor.ID)
+		}
+	}
+	inbox := e.attachActiveTurn(channel, strings.Contains(channel, ":group:"), actorIDs, allMaster)
+	defer func() {
+		if unflushed := e.detachActiveTurn(inbox); len(unflushed) > 0 && e.onUnflushed != nil {
+			e.onUnflushed(unflushed)
+		}
+	}()
+
 	for step := 0; step < maxSteps; step++ {
 		if step > 0 {
 			PruneOldVisionMessages(messages, 2)
@@ -209,6 +228,9 @@ func (e *Engine) ProcessTurn(ctx context.Context, batch []Event) (TurnReport, er
 		}
 
 		if len(resp.ToolCalls) == 0 {
+			if step < maxSteps-1 && e.injectMidTurnMessages(inbox, &messages, resp.Content) {
+				continue
+			}
 			break
 		}
 
@@ -225,6 +247,7 @@ func (e *Engine) ProcessTurn(ctx context.Context, batch []Event) (TurnReport, er
 
 		results := e.Tools.ExecuteBatch(ctx, tc, resp.ToolCalls, nil)
 		endTurn := true
+		var toolImages []string
 		for i, call := range resp.ToolCalls {
 			if !results[i].EndTurn {
 				endTurn = false
@@ -235,8 +258,20 @@ func (e *Engine) ProcessTurn(ctx context.Context, batch []Event) (TurnReport, er
 				Name:       call.Name,
 				Content:    results[i].Output,
 			})
+			toolImages = append(toolImages, results[i].ImagePaths...)
+		}
+		if len(toolImages) > 0 {
+			parts := []llm.ContentPart{{Type: "text", Text: "（工具返回的图片如下，请结合画面继续判断）"}}
+			for _, img := range toolImages {
+				parts = append(parts, llm.ContentPart{Type: "image_url", ImageURL: &llm.ImageURL{URL: img}})
+			}
+			messages = append(messages, llm.Message{Role: "user", Content: parts})
+			endTurn = false
 		}
 		if endTurn {
+			if step < maxSteps-1 && e.injectMidTurnMessages(inbox, &messages, "") {
+				continue
+			}
 			break
 		}
 	}

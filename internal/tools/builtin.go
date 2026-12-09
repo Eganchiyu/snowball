@@ -2,23 +2,38 @@ package tools
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"strings"
+	"time"
 
 	"snowball/internal/core"
 	"snowball/internal/llm"
 	"snowball/internal/memory"
 )
 
-// RegisterBuiltin installs Snowball's M1 eager core tools onto the engine.
+// Poker is optionally implemented by transports (e.g. NapCat) that support QQ poke actions.
+type Poker interface {
+	Poke(ctx context.Context, channel, targetUserID string) error
+}
+
+// RegisterBuiltin installs Snowball's eager core tools onto the engine.
 func RegisterBuiltin(e *core.Engine) {
 	e.Tools.Register(&sendMessageTool{})
 	e.Tools.Register(&searchDiaryTool{})
 	e.Tools.Register(&memoryListTool{})
 	e.Tools.Register(&memoryReadTool{})
 	e.Tools.Register(&memoryWriteTool{})
+	e.Tools.Register(&scheduleWakeTool{})
+	e.Tools.Register(&cancelWakeTool{})
+	e.Tools.Register(&qqPokeTool{})
 	e.Tools.Register(&loadToolsTool{})
+	if strings.TrimSpace(e.Config.CameraBridgeURL) != "" {
+		e.Tools.RegisterDeferred("vision", "瞄一眼哥哥宿舍桌面外置摄像头与电脑当前画面（仅自己看，严禁发群原图）", &captureFrameTool{})
+	}
 }
 
 type sendMessageTool struct{}
@@ -246,6 +261,205 @@ func (*memoryWriteTool) Execute(_ context.Context, tc *core.TurnContext, rawArgs
 	return core.ToolResult{Output: fmt.Sprintf("已更新 %s（已自动留存旧版快照）", args.Path)}
 }
 
+type scheduleWakeTool struct{}
+
+func (*scheduleWakeTool) ConcurrentSafe() bool { return false }
+
+func (*scheduleWakeTool) Definition() llm.ToolDefinition {
+	return llm.ToolDefinition{
+		Type: "function",
+		Function: llm.FunctionDefinition{
+			Name:        "schedule_wake",
+			Description: "给自己预约一个未来的自唤醒提醒（到点会以 wake_due 事件叫醒你）。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"after_minutes": map[string]any{"type": "integer", "description": "多少分钟后醒来（1-1440）。"},
+					"note":          map[string]any{"type": "string", "description": "醒来时要记得做什么。"},
+				},
+				"required": []string{"after_minutes", "note"},
+			},
+		},
+	}
+}
+
+func (*scheduleWakeTool) Execute(_ context.Context, tc *core.TurnContext, rawArgs json.RawMessage) core.ToolResult {
+	var args struct {
+		AfterMinutes int    `json:"after_minutes"`
+		Note         string `json:"note"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return core.ToolResult{Output: "参数解析失败: " + err.Error(), IsError: true}
+	}
+	if args.AfterMinutes < 1 || args.AfterMinutes > 1440 {
+		return core.ToolResult{Output: "after_minutes 必须在 1 到 1440 之间。", IsError: true}
+	}
+	due := time.Now().Add(time.Duration(args.AfterMinutes) * time.Minute)
+	w := memory.Wake{
+		ID:      fmt.Sprintf("w-%d", time.Now().UnixNano()),
+		DueAt:   due,
+		Channel: tc.Channel,
+		Note:    strings.TrimSpace(args.Note),
+	}
+	if err := tc.Engine.Store.SaveWake(w); err != nil {
+		return core.ToolResult{Output: "预约失败: " + err.Error(), IsError: true}
+	}
+	return core.ToolResult{
+		Output: fmt.Sprintf("已预约自唤醒 [%s]，将在 %s 提醒：%s", w.ID, due.In(tc.Engine.Config.Location()).Format("01-02 15:04"), w.Note),
+	}
+}
+
+type cancelWakeTool struct{}
+
+func (*cancelWakeTool) ConcurrentSafe() bool { return false }
+
+func (*cancelWakeTool) Definition() llm.ToolDefinition {
+	return llm.ToolDefinition{
+		Type: "function",
+		Function: llm.FunctionDefinition{
+			Name:        "cancel_wake",
+			Description: "取消一条尚未触发的自唤醒预约。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"id": map[string]any{"type": "string", "description": "预约 ID。"},
+				},
+				"required": []string{"id"},
+			},
+		},
+	}
+}
+
+func (*cancelWakeTool) Execute(_ context.Context, tc *core.TurnContext, rawArgs json.RawMessage) core.ToolResult {
+	var args struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return core.ToolResult{Output: "参数解析失败: " + err.Error(), IsError: true}
+	}
+	ok, err := tc.Engine.Store.CancelWake(strings.TrimSpace(args.ID))
+	if err != nil {
+		return core.ToolResult{Output: "取消失败: " + err.Error(), IsError: true}
+	}
+	if !ok {
+		return core.ToolResult{Output: "未找到待触发的预约 ID：" + args.ID}
+	}
+	return core.ToolResult{Output: "已取消预约：" + args.ID}
+}
+
+type qqPokeTool struct{}
+
+func (*qqPokeTool) ConcurrentSafe() bool { return false }
+
+func (*qqPokeTool) Definition() llm.ToolDefinition {
+	return llm.ToolDefinition{
+		Type: "function",
+		Function: llm.FunctionDefinition{
+			Name:        "qq_poke",
+			Description: "在当前 QQ 群或私聊里戳一戳指定 QQ 号的群友或主人。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"user_id": map[string]any{"type": "string", "description": "目标 QQ 号；留空则戳当前发言者。"},
+				},
+			},
+		},
+	}
+}
+
+func (*qqPokeTool) Execute(ctx context.Context, tc *core.TurnContext, rawArgs json.RawMessage) core.ToolResult {
+	poker, ok := tc.Engine.Sender.(Poker)
+	if !ok {
+		return core.ToolResult{Output: "当前通道不支持戳一戳。", IsError: true}
+	}
+	var args struct {
+		UserID string `json:"user_id"`
+	}
+	_ = json.Unmarshal(rawArgs, &args)
+	target := strings.TrimSpace(args.UserID)
+	if target == "" {
+		target = tc.ActorID
+	}
+	if target == "" {
+		return core.ToolResult{Output: "缺少目标 user_id。", IsError: true}
+	}
+	if err := poker.Poke(ctx, tc.Channel, target); err != nil {
+		return core.ToolResult{Output: "戳一戳失败: " + err.Error(), IsError: true}
+	}
+	tc.ToolFoldNotes = append(tc.ToolFoldNotes, fmt.Sprintf("[戳了戳 %s]", target))
+	return core.ToolResult{Output: "已戳一戳 " + target}
+}
+
+type captureFrameTool struct{}
+
+func (*captureFrameTool) ConcurrentSafe() bool { return true }
+
+func (*captureFrameTool) Definition() llm.ToolDefinition {
+	return llm.ToolDefinition{
+		Type: "function",
+		Function: llm.FunctionDefinition{
+			Name:        "capture_frame",
+			Description: "瞄一眼哥哥宿舍桌面外置摄像头与电脑屏幕当前画面（隐私护栏：严禁把原图发到群里，只能自己看并口头回应）。",
+			Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+	}
+}
+
+func (*captureFrameTool) Execute(ctx context.Context, tc *core.TurnContext, _ json.RawMessage) core.ToolResult {
+	base := strings.TrimRight(strings.TrimSpace(tc.Engine.Config.CameraBridgeURL), "/")
+	if base == "" {
+		return core.ToolResult{Output: "未配置宿主机摄像头桥接地址。", IsError: true}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/capture", nil)
+	if err != nil {
+		return core.ToolResult{Output: "构造请求失败: " + err.Error(), IsError: true}
+	}
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return core.ToolResult{Output: "摄像头桥接不可达: " + err.Error(), IsError: true}
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return core.ToolResult{Output: fmt.Sprintf("抓拍失败(%d): %s", resp.StatusCode, strings.TrimSpace(string(body))), IsError: true}
+	}
+	var parsed struct {
+		CameraB64 string `json:"camera_b64"`
+		ScreenB64 string `json:"screen_b64"`
+		Camera    string `json:"camera"`
+		Screen    string `json:"screen"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+		return core.ToolResult{Output: "解析抓拍结果失败: " + err.Error(), IsError: true}
+	}
+	var imgs []string
+	for _, b64 := range []string{parsed.CameraB64, parsed.Camera, parsed.ScreenB64, parsed.Screen} {
+		if s := strings.TrimSpace(b64); s != "" && isLikelyBase64(s) {
+			if !strings.HasPrefix(s, "data:") {
+				s = "data:image/jpeg;base64," + s
+			}
+			imgs = append(imgs, s)
+		}
+	}
+	tc.ToolFoldNotes = append(tc.ToolFoldNotes, "[瞄了一眼哥哥的宿舍桌面与屏幕]")
+	return core.ToolResult{
+		Output:     fmt.Sprintf("已抓拍 %d 张画面（第一张宿舍摄像头、第二张电脑屏幕；隐私护栏：严禁发群原图）。", len(imgs)),
+		ImagePaths: imgs,
+	}
+}
+
+func isLikelyBase64(s string) bool {
+	if strings.HasPrefix(s, "data:image/") {
+		return true
+	}
+	if len(s) < 64 {
+		return false
+	}
+	_, err := base64.StdEncoding.DecodeString(s[:64])
+	return err == nil
+}
+
 type loadToolsTool struct{}
 
 func (*loadToolsTool) ConcurrentSafe() bool { return false }
@@ -255,7 +469,7 @@ func (*loadToolsTool) Definition() llm.ToolDefinition {
 		Type: "function",
 		Function: llm.FunctionDefinition{
 			Name:        "load_tools",
-			Description: "按需挂载延迟加载的扩展工具组（如 browser、phone、art）。",
+			Description: "按需挂载延迟加载的扩展工具组（如 vision、browser、phone、art）。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{

@@ -98,6 +98,19 @@ func (e *Engine) ArchiveChannelDiaries(ctx context.Context, channel string, forc
 	if err := e.Store.SaveChannelEpoch(ep); err != nil {
 		return written, err
 	}
+
+	// Optionally trigger background group jargon mining on the archived dialogue lines.
+	if e.Config.Jargon.MiningEnabled && e.OnJargonMine != nil && strings.HasPrefix(channel, "qq:group:") {
+		lines := make([]string, 0, len(unarchived))
+		for _, ev := range unarchived {
+			if strings.TrimSpace(ev.Content) != "" {
+				lines = append(lines, fmt.Sprintf("%s: %s", ev.ActorName, strings.TrimSpace(ev.Content)))
+			}
+		}
+		if len(lines) >= 6 {
+			go e.OnJargonMine(chatID, lines)
+		}
+	}
 	return written, nil
 }
 

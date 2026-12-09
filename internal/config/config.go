@@ -13,17 +13,21 @@ import (
 
 // Config defines Snowball's runtime configuration.
 type Config struct {
-	Name       string `yaml:"name"`
-	MasterName string `yaml:"master_name"`
-	MasterID   string `yaml:"master_id"`
-	SeedDir    string `yaml:"seed_dir"`
-	Timezone   string `yaml:"timezone"`
+	Name            string   `yaml:"name"`
+	Aliases         []string `yaml:"aliases"` // nicknames that count as addressing Yuki (e.g. yuki, 小雪, 雪球)
+	MasterName      string   `yaml:"master_name"`
+	MasterID        string   `yaml:"master_id"`
+	SeedDir         string   `yaml:"seed_dir"`
+	Timezone        string   `yaml:"timezone"`
+	CameraBridgeURL string   `yaml:"camera_bridge_url"` // optional host camera+screen bridge (e.g. http://127.0.0.1:8779)
 
 	Providers []ProviderConfig `yaml:"providers"`
 	LLM       LLMOptions       `yaml:"llm"`
 	Memory    MemoryConfig     `yaml:"memory"`
 	Epoch     EpochConfig      `yaml:"epoch"`
+	Rhythm    RhythmConfig     `yaml:"rhythm"`
 	Jargon    JargonConfig     `yaml:"jargon"`
+	NapCat    NapCatConfig     `yaml:"napcat"`
 }
 
 // ProviderConfig describes one ordered OpenAI-compatible LLM provider node in the failover queue.
@@ -61,11 +65,46 @@ type EpochConfig struct {
 	TimeSplitHours       int `yaml:"time_split_hours"`       // split diary batches across quiet gaps > H hours
 }
 
-// JargonConfig controls zero-LLM group jargon hint injection.
+// RhythmConfig blends Yuki's organic energy/hormone model with Albedo's anti-spam attention guard.
+type RhythmConfig struct {
+	GroupDebounceMs        int     `yaml:"group_debounce_ms"`
+	PrivateDebounceMs      int     `yaml:"private_debounce_ms"`
+	MaxEnergy              float64 `yaml:"max_energy"`
+	InitialEnergy          float64 `yaml:"initial_energy"`
+	MinActiveEnergy        float64 `yaml:"min_active_energy"`
+	ReplyEnergyCost        float64 `yaml:"reply_energy_cost"`
+	EnergyRecoverPerMin    float64 `yaml:"energy_recover_per_min"`
+	ReplyThreshold         float64 `yaml:"reply_threshold"`
+	ActiveWindowSeconds    int     `yaml:"active_window_seconds"`
+	PartnerWindowSeconds   int     `yaml:"partner_window_seconds"`
+	MaxPartnerFollowUps    int     `yaml:"max_partner_follow_ups"`
+	MaxUnaddressedReplies  int     `yaml:"max_unaddressed_replies"`
+	MaxBotChain            int     `yaml:"max_bot_chain"`
+	BotChainCooldownSec    int     `yaml:"bot_chain_cooldown_seconds"`
+	HushMinutes            int     `yaml:"hush_minutes"`
+	ProactivePerHour       int     `yaml:"proactive_per_hour"`
+	ProactiveMinGapSeconds int     `yaml:"proactive_min_gap_seconds"`
+}
+
+// JargonConfig controls zero-LLM group jargon hint injection and optional background mining.
 type JargonConfig struct {
-	Enabled        bool `yaml:"enabled"`
-	MaxInject      int  `yaml:"max_inject"`
-	MaxInjectChars int  `yaml:"max_inject_chars"`
+	Enabled         bool `yaml:"enabled"`
+	MiningEnabled   bool `yaml:"mining_enabled"`
+	MaxInject       int  `yaml:"max_inject"`
+	MaxInjectChars  int  `yaml:"max_inject_chars"`
+}
+
+// NapCatConfig configures the OneBot v11 / NapCat WebSocket adapter.
+type NapCatConfig struct {
+	Enabled         bool     `yaml:"enabled"`
+	WSURL           string   `yaml:"ws_url"`
+	AccessToken     string   `yaml:"access_token"`
+	SelfID          string   `yaml:"self_id"`
+	MasterIDs       []string `yaml:"master_ids"`
+	KnownBotIDs     []string `yaml:"known_bot_ids"`
+	TargetGroups    []string `yaml:"target_groups"`
+	AllowAllPrivate bool     `yaml:"allow_all_private"`
+	BubbleGapMs     int      `yaml:"bubble_gap_ms"`
 }
 
 var envVarRe = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
@@ -73,10 +112,13 @@ var envVarRe = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 // Default returns sane defaults tailored to Yuki / Snowball.
 func Default() *Config {
 	return &Config{
-		Name:       "Yuki",
-		MasterName: "池宇健",
-		SeedDir:    "./seed",
-		Timezone:   "Asia/Shanghai",
+		Name:            "Yuki",
+		Aliases:         []string{"yuki", "雪球", "小雪"},
+		MasterName:      "池宇健",
+		MasterID:        "737337230",
+		SeedDir:         "./seed",
+		Timezone:        "Asia/Shanghai",
+		CameraBridgeURL: "http://127.0.0.1:8779",
 		LLM: LLMOptions{
 			TimeoutSeconds:         90,
 			CircuitRecoverySeconds: 120,
@@ -96,10 +138,38 @@ func Default() *Config {
 			KeepAfterArchive:     8,
 			TimeSplitHours:       4,
 		},
+		Rhythm: RhythmConfig{
+			GroupDebounceMs:        2800,
+			PrivateDebounceMs:      1000,
+			MaxEnergy:              100,
+			InitialEnergy:          75,
+			MinActiveEnergy:        25,
+			ReplyEnergyCost:        12,
+			EnergyRecoverPerMin:    1.6,
+			ReplyThreshold:         50,
+			ActiveWindowSeconds:    45,
+			PartnerWindowSeconds:   90,
+			MaxPartnerFollowUps:    3,
+			MaxUnaddressedReplies:  1,
+			MaxBotChain:            2,
+			BotChainCooldownSec:    600,
+			HushMinutes:            120,
+			ProactivePerHour:       6,
+			ProactiveMinGapSeconds: 180,
+		},
 		Jargon: JargonConfig{
 			Enabled:        true,
+			MiningEnabled:  true,
 			MaxInject:      6,
 			MaxInjectChars: 450,
+		},
+		NapCat: NapCatConfig{
+			Enabled:         false,
+			WSURL:           "ws://127.0.0.1:3001",
+			SelfID:          "3580583831",
+			MasterIDs:       []string{"737337230"},
+			AllowAllPrivate: true,
+			BubbleGapMs:     550,
 		},
 	}
 }
@@ -164,11 +234,62 @@ func (c *Config) Normalize() {
 	if c.Epoch.TimeSplitHours <= 0 {
 		c.Epoch.TimeSplitHours = 4
 	}
+	if c.Rhythm.MaxEnergy <= 0 {
+		c.Rhythm.MaxEnergy = 100
+	}
+	if c.Rhythm.InitialEnergy <= 0 {
+		c.Rhythm.InitialEnergy = 75
+	}
+	if c.Rhythm.MinActiveEnergy <= 0 {
+		c.Rhythm.MinActiveEnergy = 25
+	}
+	if c.Rhythm.ReplyEnergyCost <= 0 {
+		c.Rhythm.ReplyEnergyCost = 12
+	}
+	if c.Rhythm.EnergyRecoverPerMin <= 0 {
+		c.Rhythm.EnergyRecoverPerMin = 1.6
+	}
+	if c.Rhythm.ReplyThreshold <= 0 {
+		c.Rhythm.ReplyThreshold = 50
+	}
+	if c.Rhythm.ActiveWindowSeconds <= 0 {
+		c.Rhythm.ActiveWindowSeconds = 45
+	}
+	if c.Rhythm.PartnerWindowSeconds <= 0 {
+		c.Rhythm.PartnerWindowSeconds = 90
+	}
+	if c.Rhythm.MaxPartnerFollowUps <= 0 {
+		c.Rhythm.MaxPartnerFollowUps = 3
+	}
+	if c.Rhythm.MaxUnaddressedReplies <= 0 {
+		c.Rhythm.MaxUnaddressedReplies = 1
+	}
+	if c.Rhythm.MaxBotChain <= 0 {
+		c.Rhythm.MaxBotChain = 2
+	}
+	if c.Rhythm.BotChainCooldownSec <= 0 {
+		c.Rhythm.BotChainCooldownSec = 600
+	}
+	if c.Rhythm.HushMinutes <= 0 {
+		c.Rhythm.HushMinutes = 120
+	}
+	if c.Rhythm.ProactivePerHour <= 0 {
+		c.Rhythm.ProactivePerHour = 6
+	}
+	if c.Rhythm.ProactiveMinGapSeconds <= 0 {
+		c.Rhythm.ProactiveMinGapSeconds = 180
+	}
 	if c.Jargon.MaxInject <= 0 {
 		c.Jargon.MaxInject = 6
 	}
 	if c.Jargon.MaxInjectChars <= 0 {
 		c.Jargon.MaxInjectChars = 450
+	}
+	if c.NapCat.BubbleGapMs <= 0 {
+		c.NapCat.BubbleGapMs = 550
+	}
+	if c.MasterID != "" && !c.IsMasterID(c.MasterID) {
+		c.NapCat.MasterIDs = append(c.NapCat.MasterIDs, c.MasterID)
 	}
 	for i := range c.Providers {
 		if strings.TrimSpace(c.Providers[i].Name) == "" {
@@ -176,6 +297,37 @@ func (c *Config) Normalize() {
 		}
 		c.Providers[i].BaseURL = strings.TrimRight(strings.TrimSpace(c.Providers[i].BaseURL), "/")
 	}
+}
+
+// IsMasterID reports whether userID belongs to Master.
+func (c *Config) IsMasterID(userID string) bool {
+	uid := strings.TrimSpace(userID)
+	if uid == "" {
+		return false
+	}
+	if uid == strings.TrimSpace(c.MasterID) {
+		return true
+	}
+	for _, id := range c.NapCat.MasterIDs {
+		if strings.TrimSpace(id) == uid {
+			return true
+		}
+	}
+	return false
+}
+
+// IsKnownBotID reports whether userID is another known QQ bot.
+func (c *Config) IsKnownBotID(userID string) bool {
+	uid := strings.TrimSpace(userID)
+	if uid == "" {
+		return false
+	}
+	for _, id := range c.NapCat.KnownBotIDs {
+		if strings.TrimSpace(id) == uid {
+			return true
+		}
+	}
+	return false
 }
 
 // Location returns the configured time zone (default UTC+8).
