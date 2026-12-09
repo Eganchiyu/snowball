@@ -25,4 +25,7 @@
   - `internal/core/maid.go`：双模后台小女仆池 `MaidPool`——保留会话内 `#1/#2` 编号并行执行、Layer 2 在跑进度注入、`stop_maid` 硬取消（`cancel()` + 进程组 `SIGKILL`，取消后绝不回报），并支持 `subagent`（内置 Go 隔离 ReAct 分身，剥离发消息/递归派单）与 `dsh`（宿主机直连 `dsh` CLI，彻底告别旧版容器文件 IPC `maid_runner.py`）。
   - `internal/mcp/client.go`：标准 MCP JSON-RPC 2.0 客户端（stdio 子进程 + Streamable HTTP），默认注册为 `DeferredToolGroup`（平时 0 Schema 污染，`load_tools` 或 `delegate_to_maid(tool_groups=[...])` 按需挂载），支持文本与 base64 图片多模态回传。
   - `internal/tools/builtin.go` & `cmd/snowball/main.go`：注册 `delegate_to_maid`/`stop_maid` 并在 `run`/`chat` 自动挂载配置的 MCP 服务。
-- **里程碑全线收官（M0–M3）**：`go vet ./...` 0 警告、`go test ./...` 10/10 全绿、`CGO_ENABLED=0` 静态单文件 `bin/snowball`（11 MB）；后续可按需接入具体外设 MCP Sidecar（browser/phone/art_gacha）或填好 `config.yaml` 启动试聊/上线。
+- **里程碑全线收官并上线试跑（M0–M3 + 实战调优，2026-12-09）**：
+  - `go vet ./...` 0 警告、`go test ./...` 10/10 全绿、`CGO_ENABLED=0` 静态单文件 `bin/snowball`（11 MB）；
+  - 已切换接管 NapCat（旧 Docker Python `yuki` 已停，仅开启测试群 `1057020972`，DeepSeek `deepseek-chat`，暂未挂载外部 MCP/Maid/Camera）；
+  - 关键实战经验：Layer 1 冻结历史必须以中性 `role="user"` 时间轴呈现（避免纯文本 `assistant` 诱发模型忘记调 `send_message`），同时保留 `<thought>`/`[SILENT]` 兜底；两档群防抖（30s 普通 / 1.8s 召唤）；启动守护进程时必须 `env -u http_proxy -u https_proxy ...` 清除沙箱临时代理变量；已迁入 66 张带 768d 向量与情绪标签的表情包并通过 `base64://` 发送。

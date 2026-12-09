@@ -21,4 +21,8 @@
 - **首次上线实战切换（DeepSeek + NapCat）**：
   - 增强精简结构化日志落盘（`cmd/snowball/main.go` 支持 `-log ./logs/snowball.log` 双写，`[IN]` / `[GUARD]` / `[TURN]` / `[CMD]` / `[SEND]` 单行关键指标含精力、激素、召回分、KV Cache 命中率与气泡摘要）。
   - 依据旧版 Yuki 配置生成本地隔离 `config.yaml`（DeepSeek `deepseek-chat`，暂不挂载外部 MCP/Maid/Camera 工具），停用 Docker Python `yuki` 容器，拉起零 PyTorch 本地无损 ONNX Sidecar (`127.0.0.1:18781`) 与原生 Go `bin/snowball run` 连接 NapCat (`ws://127.0.0.1:3001`) 供群聊实战检验。
-- **当前状态**：Snowball Go 已正式接管 NapCat 在线运行，日志落盘至 `~/snowball/logs/snowball.log`。
+- **首次上线实战调优（2026-12-09）**：
+  - 修复 DeepSeek 连续 2 轮后忘记调 `send_message` 的 Few-Shot 模仿问题（`ce0d66b`）：Layer 1 冻结历史改用中性 `user` 时间轴观察记录 + `<thought>`/`[SILENT]` 协议与非静默正文兜底，实测 KV Cache 命中率稳定 `66%–83%`，已自动跑通首次 Epoch 微切片写日记（`7116 -> 7119`）。
+  - 升级两档智能群防抖（`b586959`）：普通群聊 30s 攒批，被 `@`/叫名字 1.8s 快回；`state.db` 群开关收敛为仅保留 `1057020972` 开启。
+  - 无损迁入旧版全部 66 张标注表情包（图片 + 情绪 + 768 维语义向量）与 `PickSticker` 语义+情绪去重选图器 + `base64://` NapCat 发送（`6320dce`）。
+- **当前状态**：Snowball Go（`diaries=7119`, `stickers=66`）+ 本地无损 ONNX Sidecar 正在在线运行，日志位于 `~/snowball/logs/snowball.log`。
