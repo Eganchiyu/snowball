@@ -28,8 +28,22 @@ type Config struct {
 	Rhythm    RhythmConfig      `yaml:"rhythm"`
 	Jargon    JargonConfig      `yaml:"jargon"`
 	Maid      MaidConfig        `yaml:"maid"`
+	Art       ArtConfig         `yaml:"art"`
 	MCP       []MCPServerConfig `yaml:"mcp"`
 	NapCat    NapCatConfig      `yaml:"napcat"`
+}
+
+// ArtConfig configures native Go image generation, character reference assets, and /抽图 prompt gacha.
+type ArtConfig struct {
+	Enabled        bool     `yaml:"enabled"`
+	BaseURL        string   `yaml:"base_url"`        // OpenAI-compatible Images endpoint (e.g. https://magpieimage.sualoom.com/v1)
+	APIKey         string   `yaml:"api_key"`
+	Model          string   `yaml:"model"`           // e.g. gptfree-pool/gpt-image-2.6-sunburst
+	TimeoutSeconds int      `yaml:"timeout_seconds"` // default 150
+	OutputDir      string   `yaml:"output_dir"`      // default ./workspace/generated
+	ZakoDir        string   `yaml:"zako_dir"`        // optional read-only path to zako prompts.db + tag_map.sqlite
+	GachaRatings   []string `yaml:"gacha_ratings"`   // default ["G", "S", "Q"] (never E)
+	ZakoShare      float64  `yaml:"zako_share"`      // default 0.90
 }
 
 // MaidConfig configures Snowball's dual-mode background maid pool (in-process subagent + host DSH CLI).
@@ -203,6 +217,12 @@ func Default() *Config {
 			TimeoutSeconds: 480,
 			MaxSteps:       15,
 		},
+		Art: ArtConfig{
+			Enabled:        false,
+			TimeoutSeconds: 150,
+			GachaRatings:   []string{"G", "S", "Q"},
+			ZakoShare:      0.90,
+		},
 		NapCat: NapCatConfig{
 			Enabled:         false,
 			WSURL:           "ws://127.0.0.1:3001",
@@ -348,6 +368,19 @@ func (c *Config) Normalize() {
 	}
 	if c.Maid.MaxSteps <= 0 {
 		c.Maid.MaxSteps = 15
+	}
+	c.Art.BaseURL = strings.TrimRight(strings.TrimSpace(c.Art.BaseURL), "/")
+	if c.Art.TimeoutSeconds <= 0 {
+		c.Art.TimeoutSeconds = 150
+	}
+	if len(c.Art.GachaRatings) == 0 {
+		c.Art.GachaRatings = []string{"G", "S", "Q"}
+	}
+	if c.Art.ZakoShare <= 0 || c.Art.ZakoShare > 1 {
+		c.Art.ZakoShare = 0.90
+	}
+	if strings.TrimSpace(c.Art.OutputDir) == "" {
+		c.Art.OutputDir = filepath.Join(filepath.Dir(c.SeedDir), "workspace", "generated")
 	}
 	if c.NapCat.BubbleGapMs <= 0 {
 		c.NapCat.BubbleGapMs = 550

@@ -19,6 +19,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"snowball/internal/art"
 	"snowball/internal/config"
 	"snowball/internal/core"
 	"snowball/internal/llm"
@@ -258,8 +259,9 @@ func (a *Adapter) dispatchFrame(ctx context.Context, raw []byte) {
 			addressedSelf = true
 		}
 
-		// Zero-LLM fast-path for Yuki control commands (/开启 /关闭 /切换 /查询 /刷新 /日记 /整理).
-		if a.tryHandleCommand(ctx, channel, gid, isGroup, isMaster, text) {
+		// Zero-LLM fast-path for Yuki control commands (/开启 /关闭 /切换 /查询 /刷新 /日记 /整理 /抽图).
+		actor := core.Actor{ID: uid, Name: actorName, IsMaster: isMaster, IsBot: isBot}
+		if a.tryHandleCommand(ctx, channel, gid, isGroup, actor, env.MessageID.String(), text) {
 			return
 		}
 
@@ -267,7 +269,7 @@ func (a *Adapter) dispatchFrame(ctx context.Context, raw []byte) {
 			ID:               "qq-" + env.MessageID.String(),
 			Source:           "qq",
 			Channel:          channel,
-			Actor:            core.Actor{ID: uid, Name: actorName, IsMaster: isMaster, IsBot: isBot},
+			Actor:            actor,
 			Kind:             "message",
 			Content:          text,
 			Media:            media,
@@ -564,16 +566,52 @@ func (a *Adapter) Poke(ctx context.Context, channel, targetUserID string) error 
 	return err
 }
 
-func (a *Adapter) tryHandleCommand(ctx context.Context, channel, gid string, isGroup, isMaster bool, text string) bool {
+func (a *Adapter) tryHandleCommand(ctx context.Context, channel, gid string, isGroup bool, actor core.Actor, msgID, text string) bool {
 	cmd := strings.TrimSpace(text)
 	if !strings.HasPrefix(cmd, "/") {
 		return false
 	}
+	isMaster := actor.IsMaster
 	fields := strings.Fields(cmd)
 	head := strings.ToLower(fields[0])
 	arg := strings.TrimSpace(strings.TrimPrefix(cmd, fields[0]))
 
 	switch head {
+	case "/抽图":
+		if isGroup && !a.runtime.Guard.IsGroupActive(gid) {
+			return true
+		}
+		if !a.cfg.Art.Enabled {
+			_ = a.SendText(ctx, channel, "画图功能还没开启哦～")
+			return true
+		}
+		gacha := art.NewGacha(a.runtime.Engine.Seed.Dir, a.cfg.Art)
+		draw := gacha.Draw()
+		assets := art.NewAssetStore(a.runtime.Engine.Seed.Dir)
+		a.logger.Info("[CMD] /抽图", "ch", channel, "who", actor.Name, "source", draw.Source, "rating", draw.Rating, "note", arg)
+
+		var promptText strings.Builder
+		promptText.WriteString("（发起了 /抽图 灵感创作指令，画图工具组 art 已自动展开）\n")
+		if arg != "" {
+			promptText.WriteString("对方附言：" + arg + "\n")
+		}
+		promptText.WriteString(fmt.Sprintf("随机抽到的灵感卡（%s/%s）：%s\n", draw.Source, draw.Rating, draw.Prompt))
+		promptText.WriteString("已登记角色参考库：\n" + assets.FormatSummary() + "\n")
+		promptText.WriteString("请把灵感卡和对方附言自然融合（如画 Yuki/主人/群友请直接在 generate_image 的 references 里填角色名保持人设一致，默认未指明角色时画 Yuki 自己），调用 generate_image 画出来，满意后用 send_message(images=[file_path], bubbles=[...]) 发给大家～")
+
+		a.runtime.Submit(core.Event{
+			ID:              "gacha-" + msgID,
+			Source:          "qq",
+			Channel:         channel,
+			Actor:           actor,
+			Kind:            "message",
+			Content:         promptText.String(),
+			PlatformMsgID:   msgID,
+			AddressedToSelf: true,
+			PreloadGroups:   []string{"art"},
+			Timestamp:       time.Now().UTC(),
+		})
+		return true
 	case "/查询", "/状态", "/status":
 		a.logger.Info("[CMD]", "ch", channel, "cmd", head, "master", isMaster)
 		line := a.runtime.Guard.StatusLine(channel, isMaster, a.llm.ActiveSummary(), a.runtime.Uptime(), time.Now())

@@ -81,6 +81,18 @@ maid:
   timeout_seconds: 480
   max_steps: 15
 
+# 纯 Go 原生画图与 /抽图 抽卡（延迟组 art，平时 0 Schema 污染）
+art:
+  enabled: true
+  base_url: "https://magpieimage.sualoom.com/v1"
+  api_key: "${IMAGE_GEN_API_KEY}"
+  model: "gptfree-pool/gpt-image-2.6-sunburst"
+  timeout_seconds: 150
+  output_dir: "./workspace/generated"
+  zako_dir: "/home/asumi/Yuki/data/zako"
+  gacha_ratings: ["G", "S", "Q"]
+  zako_share: 0.90
+
 # 可选外部 MCP Sidecar（默认 eager=false 延迟懒加载，平时 0 Schema 污染）
 mcp: []
   # - name: "browser"
