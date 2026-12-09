@@ -58,6 +58,9 @@ func TestRenderYukiCardHTML(t *testing.T) {
 	md := "# 今日整理\n\n> 哥哥大人交代的要点\n\n- 第一条 **加粗**\n- 第二条 `inline_code`\n\n| 模块 | 状态 |\n| --- | :---: |\n| web_search | 完成 |\n\n```go\npackage main\nfunc main() { println(\"hello yuki\") }\n```"
 	htmlOut := RenderYukiCardHTML("Yuki", md, time.Date(2026, 12, 9, 18, 45, 0, 0, time.UTC))
 
+	if strings.Contains(htmlOut, "%!") {
+		t.Fatalf("rendered HTML contains fmt formatting error")
+	}
 	for _, want := range []string{
 		"YUKI'S NOTE",
 		"初雪手账",
@@ -71,6 +74,56 @@ func TestRenderYukiCardHTML(t *testing.T) {
 	} {
 		if !strings.Contains(htmlOut, want) {
 			t.Fatalf("rendered HTML missing %q", want)
+		}
+	}
+}
+
+func TestRenderMarkdownExtensions(t *testing.T) {
+	md := strings.Join([]string{
+		"**粗体**、*斜体*、***粗斜***、___下划粗斜___、~~删除~~",
+		"",
+		"- 吃",
+		"- 睡",
+		"  - 睡到自然醒",
+		"    - 再赖五分钟",
+		"1. 陪哥哥大人",
+		"2. 画画",
+		"",
+		"| 模块 | 状态 | 内存 |",
+		"|:--|:--:|--:|",
+		"| Snowball | 正常 | 62MB |",
+		"",
+		"- [x] 格式混排",
+		"- [X] 大写勾选",
+		"- [ ] 让哥哥大人满意",
+	}, "\n")
+
+	body := renderMarkdownBody(normalizeFences(md))
+
+	for _, want := range []string{
+		"<strong>粗体</strong>",
+		"<em>斜体</em>",
+		"<strong><em>粗斜</em></strong>",
+		"<strong><em>下划粗斜</em></strong>",
+		"<del>删除</del>",
+		"<ul><li>吃</li><li>睡<ul><li>睡到自然醒<ul><li>再赖五分钟</li></ul></li></ul></li></ul>",
+		"<ol><li>陪哥哥大人</li><li>画画</li></ol>",
+		`<table><thead><tr><th>模块</th><th style="text-align:center">状态</th><th style="text-align:right">内存</th></tr></thead>`,
+		`<tbody><tr><td>Snowball</td><td style="text-align:center">正常</td><td style="text-align:right">62MB</td></tr></tbody></table>`,
+		`<ul class="task-list">`,
+		`<li class="task-item is-done">`,
+		`<span class="task-text">格式混排</span>`,
+		`<span class="task-text">大写勾选</span>`,
+		`<li class="task-item"><span class="task-box" aria-hidden="true"></span><div class="task-body"><span class="task-text">让哥哥大人满意</span></div></li>`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("renderMarkdownBody missing %q\ngot:\n%s", want, body)
+		}
+	}
+
+	for _, forbidden := range []string{"*", "[x]", "[X]", "[ ]"} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("renderMarkdownBody leaked raw token %q\ngot:\n%s", forbidden, body)
 		}
 	}
 }

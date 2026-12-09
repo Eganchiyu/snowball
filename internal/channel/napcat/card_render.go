@@ -53,18 +53,20 @@ const (
 )
 
 var (
-	mdFenceRe      = regexp.MustCompile("^\\s{0,3}([`~]{3,})([^\\r\\n]*)$")
-	mdHeadingRe    = regexp.MustCompile(`^(#{1,6})\s+(.+)$`)
-	mdQuoteRe      = regexp.MustCompile(`^>\s*(.*)$`)
-	mdOrderedRe    = regexp.MustCompile(`^\d+[.)]\s+(.+)$`)
-	mdBulletRe     = regexp.MustCompile(`^[-*+]\s+(.+)$`)
-	mdHRRe         = regexp.MustCompile(`^(?:-{3,}|\*{3,}|_{3,}|—{2,}|－{3,})$`)
-	mdTableSepCell = regexp.MustCompile(`^:?-{3,}:?$`)
-	inlineCodeRe   = regexp.MustCompile("`([^`]+)`")
-	inlineBoldRe   = regexp.MustCompile(`\*\*(.+?)\*\*|__(.+?)__`)
-	inlineStrikeRe = regexp.MustCompile(`~~(.+?)~~`)
-	inlineItalicRe = regexp.MustCompile(`\*([^*\n]+)\*`)
-	inlineLinkRe   = regexp.MustCompile(`\[([^\]]+)\]\((https?://[^)\s]+)\)`)
+	mdFenceRe          = regexp.MustCompile("^\\s{0,3}([`~]{3,})([^\\r\\n]*)$")
+	mdHeadingRe        = regexp.MustCompile(`^(#{1,6})\s+(.+)$`)
+	mdQuoteRe          = regexp.MustCompile(`^>\s*(.*)$`)
+	mdOrderedRe        = regexp.MustCompile(`^\d+[.)]\s+(.+)$`)
+	mdBulletRe         = regexp.MustCompile(`^[-*+]\s+(.+)$`)
+	mdTaskRe           = regexp.MustCompile(`^\[([ xX])\](?:\s+(.*))?$`)
+	mdHRRe             = regexp.MustCompile(`^(?:-{3,}|\*{3,}|_{3,}|—{2,}|－{3,})$`)
+	mdTableSepCell     = regexp.MustCompile(`^:?-{1,}:?$`)
+	inlineCodeRe       = regexp.MustCompile("`([^`]+)`")
+	inlineBoldItalicRe = regexp.MustCompile(`\*\*\*([^*\n]+?)\*\*\*|___([^_\n]+?)___`)
+	inlineBoldRe       = regexp.MustCompile(`\*\*(.+?)\*\*|__(.+?)__`)
+	inlineStrikeRe     = regexp.MustCompile(`~~(.+?)~~`)
+	inlineItalicRe     = regexp.MustCompile(`\*([^*\n]+)\*`)
+	inlineLinkRe       = regexp.MustCompile(`\[([^\]]+)\]\((https?://[^)\s]+)\)`)
 )
 
 func highlightCodeHTML(code, lang string) string {
@@ -205,7 +207,7 @@ func SplitForwardNodes(text string, maxRunes int) []string {
 }
 
 // RenderYukiCardHTML builds Yuki's signature "初雪手账 · Snowbell Stationery" HTML card:
-// bright winter-morning frost-sky & sakura-blush outer frame, crisp snow-white paper sheet,
+// bright winter-morning frost-sky & sakura-blush outer frame, fine stationery-grid snow-white sheet,
 // comfortable 20px editorial typography for mobile QQ readability, and twilight-frost code blocks.
 func RenderYukiCardHTML(personaName, content string, now time.Time) string {
 	if strings.TrimSpace(personaName) == "" {
@@ -228,215 +230,389 @@ func RenderYukiCardHTML(personaName, content string, now time.Time) string {
     margin: 0;
     padding: 0;
     width: 800px;
-    background: #eaf4ff;
+    background: #e6f3ff;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
   }
   #yuki-card {
     position: relative;
     width: 800px;
-    padding: 30px 28px 30px;
+    padding: 32px 28px 32px;
     background:
-      radial-gradient(circle at 90%% 7%%, rgba(186, 230, 253, 0.65) 0%%, rgba(186, 230, 253, 0.14) 32%%, transparent 58%%),
-      radial-gradient(circle at 10%% 93%%, rgba(251, 207, 232, 0.52) 0%%, rgba(251, 207, 232, 0.12) 34%%, transparent 56%%),
-      linear-gradient(150deg, #e7f3ff 0%%, #f3f7ff 48%%, #fff4f8 100%%);
-    font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "WenQuanYi Zen Hei", system-ui, -apple-system, sans-serif;
+      radial-gradient(circle at 88%% 6%%, rgba(165, 224, 255, 0.72) 0%%, rgba(186, 230, 253, 0.16) 34%%, transparent 58%%),
+      radial-gradient(circle at 12%% 94%%, rgba(251, 207, 232, 0.62) 0%%, rgba(253, 219, 237, 0.14) 36%%, transparent 58%%),
+      radial-gradient(rgba(125, 175, 232, 0.17) 1px, transparent 1px),
+      linear-gradient(148deg, #e2f1ff 0%%, #f3f7ff 46%%, #fff1f7 100%%);
+    background-size: auto, auto, 18px 18px, auto;
+    font-family: "Microsoft YaHei", "Noto Sans CJK SC", "WenQuanYi Zen Hei", system-ui, -apple-system, sans-serif;
     overflow: hidden;
   }
   .snow-deco-top {
     position: absolute;
-    top: -30px;
-    right: -24px;
-    width: 190px;
-    height: 190px;
+    top: -28px;
+    right: -22px;
+    width: 196px;
+    height: 196px;
     pointer-events: none;
-    opacity: 0.36;
+    opacity: 0.44;
   }
   .snow-deco-bottom {
     position: absolute;
-    bottom: -26px;
-    left: -20px;
-    width: 148px;
-    height: 148px;
+    bottom: -24px;
+    left: -18px;
+    width: 156px;
+    height: 156px;
     pointer-events: none;
-    opacity: 0.30;
+    opacity: 0.36;
   }
   .sheet {
     position: relative;
-    background: #ffffff;
-    border-radius: 22px;
-    border: 1px solid rgba(147, 197, 253, 0.42);
+    background-color: #ffffff;
+    background-image:
+      linear-gradient(to right, rgba(147, 197, 253, 0.085) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(147, 197, 253, 0.085) 1px, transparent 1px),
+      linear-gradient(180deg, rgba(240, 249, 255, 0.45) 0%%, rgba(255, 255, 255, 0) 140px);
+    background-size: 24px 24px, 24px 24px, 100%% 100%%;
+    border-radius: 24px;
+    border: 1.5px solid rgba(186, 224, 255, 0.85);
     box-shadow:
-      0 18px 42px rgba(74, 121, 186, 0.14),
-      0 3px 10px rgba(74, 121, 186, 0.06);
+      inset 0 1px 0 rgba(255, 255, 255, 0.96),
+      0 20px 44px rgba(72, 118, 184, 0.14),
+      0 4px 12px rgba(244, 114, 182, 0.06);
     overflow: hidden;
   }
   .ribbon {
-    height: 5px;
+    height: 6px;
     width: 100%%;
-    background: linear-gradient(90deg, #7dd3fc 0%%, #93c5fd 52%%, #f9a8d4 100%%);
+    background: linear-gradient(90deg, #7dd3fc 0%%, #60a5fa 34%%, #c4b5fd 68%%, #f9a8d4 100%%);
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.85);
   }
   .sheet-inner {
-    padding: 26px 36px 24px;
+    padding: 26px 38px 26px;
   }
   .masthead {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding-bottom: 16px;
+    gap: 12px;
+    padding-bottom: 18px;
     margin-bottom: 22px;
-    border-bottom: 1.5px dashed #dbe8f8;
+    border-bottom: 1.5px dashed #d6e6f9;
   }
   .brand {
     display: flex;
     align-items: center;
-    gap: 11px;
+    gap: 12px;
+    min-width: 0;
   }
   .emblem {
-    width: 32px;
-    height: 32px;
+    width: 38px;
+    height: 38px;
     flex-shrink: 0;
+    filter: drop-shadow(0 3px 6px rgba(56, 189, 248, 0.18));
+  }
+  .brand-titles {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
   }
   .brand-word {
-    font-size: 16px;
+    font-size: 16.5px;
     font-weight: 800;
     letter-spacing: 2.2px;
-    color: #1e3a5f;
+    color: #19355a;
     text-transform: uppercase;
+    line-height: 1.15;
+  }
+  .brand-sub {
+    font-size: 11.5px;
+    font-weight: 600;
+    letter-spacing: 1.4px;
+    color: #7c97ba;
+    text-transform: uppercase;
+    line-height: 1.1;
   }
   .persona-pill {
     display: inline-flex;
     align-items: center;
-    padding: 3px 12px;
+    gap: 5px;
+    padding: 4px 13px;
     border-radius: 999px;
-    background: linear-gradient(135deg, #eff8ff 0%%, #fff1f7 100%%);
-    border: 1px solid #d5e8fc;
-    color: #2c5b96;
-    font-size: 14px;
+    background: linear-gradient(135deg, #ecf7ff 0%%, #fff0f7 100%%);
+    border: 1px solid #d5e6fc;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    color: #29568f;
+    font-size: 13.5px;
     font-weight: 700;
-    letter-spacing: 0.5px;
+    letter-spacing: 0.4px;
+  }
+  .persona-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%%;
+    background: linear-gradient(135deg, #38bdf8, #f472b6);
   }
   .meta {
     display: inline-flex;
     align-items: center;
     gap: 7px;
-    padding: 4px 12px;
+    padding: 5px 13px;
     border-radius: 999px;
-    background: #f5f9ff;
-    border: 1px solid #e2eefb;
-    font-family: "Cascadia Mono", Consolas, "WenQuanYi Zen Hei Mono", ui-monospace, monospace;
-    font-size: 13.5px;
-    color: #5b7496;
-    letter-spacing: 0.3px;
+    background: rgba(243, 249, 255, 0.92);
+    border: 1px solid #dfecfb;
+    font-family: "JetBrains Mono", "Noto Sans Mono CJK SC", Consolas, "WenQuanYi Zen Hei Mono", ui-monospace, monospace;
+    font-size: 13px;
+    color: #557094;
+    letter-spacing: 0.2px;
+    flex-shrink: 0;
   }
   .meta-snow {
     color: #38bdf8;
     font-size: 14px;
+    line-height: 1;
   }
   .content {
-    color: #243247;
+    color: #233349;
     font-size: 20px;
-    line-height: 1.82;
+    line-height: 1.8;
     word-break: break-word;
   }
   .content > *:first-child { margin-top: 0; }
   .content > *:last-child { margin-bottom: 0; }
   p { margin: 0 0 15px; }
   h2 {
-    margin: 24px 0 13px;
-    padding-left: 14px;
-    border-left: 4.5px solid #60a5fa;
-    border-image: linear-gradient(180deg, #38bdf8 0%%, #f472b6 100%%) 1;
-    font-size: 24.5px;
-    line-height: 1.4;
-    color: #16263d;
-    font-weight: 700;
+    position: relative;
+    margin: 26px 0 16px;
+    padding: 10px 18px 10px 20px;
+    border-radius: 13px;
+    background: linear-gradient(92deg, rgba(224, 242, 254, 0.74) 0%%, rgba(252, 231, 243, 0.44) 64%%, rgba(255, 255, 255, 0.05) 100%%);
+    font-size: 25.5px;
+    line-height: 1.38;
+    color: #142844;
+    font-weight: 800;
+    letter-spacing: 0.3px;
+  }
+  h2::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 8px;
+    bottom: 8px;
+    width: 5px;
+    border-radius: 999px;
+    background: linear-gradient(180deg, #38bdf8 0%%, #818cf8 52%%, #f472b6 100%%);
   }
   h3 {
-    margin: 20px 0 11px;
-    font-size: 22px;
+    position: relative;
+    margin: 24px 0 12px;
+    padding: 0 0 6px 21px;
+    border-bottom: 1.5px dashed #e1eefc;
+    font-size: 21.5px;
     line-height: 1.44;
-    color: #1d3557;
+    color: #1b375c;
     font-weight: 700;
+  }
+  h3::before {
+    content: "";
+    position: absolute;
+    left: 3px;
+    top: 11px;
+    width: 8px;
+    height: 8px;
+    border-radius: 2.5px;
+    transform: rotate(45deg);
+    background: linear-gradient(135deg, #38bdf8 0%%, #f472b6 100%%);
+    box-shadow: 0 0 0 3px rgba(186, 230, 253, 0.45);
   }
   h4 {
-    margin: 16px 0 9px;
-    font-size: 20.5px;
+    position: relative;
+    margin: 18px 0 9px;
+    padding-left: 15px;
+    font-size: 20px;
     line-height: 1.46;
-    color: #2d4a6e;
+    color: #2b4a70;
     font-weight: 700;
+  }
+  h4::before {
+    content: "";
+    position: absolute;
+    left: 2px;
+    top: 12px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%%;
+    background: #60a5fa;
   }
   strong {
-    color: #132238;
+    color: #12233b;
     font-weight: 700;
-    background: linear-gradient(transparent 66%%, rgba(125, 211, 252, 0.38) 66%%);
+    background: linear-gradient(transparent 64%%, rgba(125, 211, 252, 0.36) 64%%);
     padding: 0 3px;
-    border-radius: 3px;
+    border-radius: 4px;
   }
   em {
-    color: #4f6482;
+    color: #4b6382;
+    font-style: italic;
+  }
+  strong em {
+    color: #1c3252;
     font-style: italic;
   }
   del {
     color: #94a3b8;
+    text-decoration-thickness: 1.5px;
+    text-decoration-color: rgba(148, 163, 184, 0.85);
   }
   a {
     color: #2563eb;
     text-decoration: none;
-    border-bottom: 1.5px solid rgba(56, 189, 248, 0.45);
+    border-bottom: 1.5px solid rgba(56, 189, 248, 0.52);
+    padding-bottom: 1px;
   }
   code {
-    font-family: "Cascadia Mono", Consolas, "WenQuanYi Zen Hei Mono", ui-monospace, monospace;
-    font-size: 17px;
-    background: #eef7ff;
-    border: 1px solid #cfe6ff;
-    color: #1d4ed8;
-    padding: 1px 7px;
+    font-family: "JetBrains Mono", "Noto Sans Mono CJK SC", Consolas, "WenQuanYi Zen Hei Mono", ui-monospace, monospace;
+    font-size: 16.5px;
+    background: #edf6ff;
+    border: 1px solid #cce4ff;
+    color: #1e4ec8;
+    padding: 1.5px 7px;
     border-radius: 7px;
   }
   blockquote {
-    margin: 15px 0 17px;
-    padding: 13px 18px;
-    background: #fdf6fa;
-    border-left: 4px solid #f472b6;
-    border-radius: 0 14px 14px 0;
-    color: #45556c;
+    position: relative;
+    margin: 16px 0 18px;
+    padding: 14px 22px 14px 20px;
+    background: linear-gradient(95deg, #fff3f8 0%%, #f9f8ff 72%%, #f4f9ff 100%%);
+    border: 1px solid rgba(249, 168, 212, 0.34);
+    border-left: 4.5px solid #f472b6;
+    border-radius: 6px 15px 15px 6px;
+    color: #42556e;
+    box-shadow: 0 4px 14px rgba(244, 114, 182, 0.06);
+  }
+  blockquote::after {
+    content: "\201C";
+    position: absolute;
+    top: -4px;
+    right: 14px;
+    font-family: Georgia, serif;
+    font-size: 46px;
+    line-height: 1;
+    color: rgba(244, 114, 182, 0.18);
+    pointer-events: none;
   }
   ul, ol {
-    margin: 9px 0 17px;
+    margin: 9px 0 16px;
+    padding-left: 28px;
+  }
+  ul ul, ul ol, ol ul, ol ol {
+    margin: 6px 0 6px;
     padding-left: 26px;
   }
   li {
-    margin: 7px 0;
+    margin: 6px 0;
   }
   ul li::marker {
     color: #38bdf8;
+  }
+  ul ul li {
+    list-style-type: circle;
+  }
+  ul ul li::marker {
+    color: #f472b6;
+  }
+  ul ul ul li {
+    list-style-type: square;
+  }
+  ul ul ul li::marker {
+    color: #a78bfa;
   }
   ol li::marker {
     color: #3b82f6;
     font-weight: 700;
   }
+  ul.task-list {
+    list-style: none;
+    padding-left: 4px;
+  }
+  li.task-item {
+    list-style: none;
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    margin: 9px 0;
+  }
+  .task-box {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 21px;
+    height: 21px;
+    margin-top: 7.5px;
+    border-radius: 6.5px;
+    border: 2px solid #7dd3fc;
+    background: #ffffff;
+    box-shadow: inset 0 1px 2px rgba(56, 189, 248, 0.12);
+    flex-shrink: 0;
+  }
+  .task-item.is-done > .task-box {
+    border-color: transparent;
+    background: linear-gradient(135deg, #38bdf8 0%%, #818cf8 50%%, #f472b6 100%%);
+    color: #ffffff;
+    box-shadow: 0 3px 8px rgba(56, 189, 248, 0.28);
+  }
+  .task-box svg {
+    width: 13px;
+    height: 13px;
+    display: block;
+  }
+  .task-body {
+    flex: 1;
+    min-width: 0;
+  }
+  .task-item.is-done > .task-body > .task-text {
+    color: #6c819d;
+    text-decoration: line-through;
+    text-decoration-color: rgba(148, 163, 184, 0.65);
+    text-decoration-thickness: 1.5px;
+  }
   hr {
+    position: relative;
+    overflow: visible;
     border: 0;
     height: 1.5px;
-    margin: 22px 0;
-    background: linear-gradient(90deg, transparent 0%%, #bae6fd 25%%, #f9a8d4 50%%, #bae6fd 75%%, transparent 100%%);
+    margin: 26px 0;
+    background: linear-gradient(90deg, transparent 0%%, #bae6fd 24%%, #f9a8d4 50%%, #bae6fd 76%%, transparent 100%%);
+  }
+  hr::after {
+    content: "❄";
+    position: absolute;
+    left: 50%%;
+    top: 50%%;
+    transform: translate(-50%%, -50%%);
+    padding: 0 10px;
+    background: #ffffff;
+    color: #7dd3fc;
+    font-size: 13px;
+    line-height: 1;
+    border-radius: 999px;
   }
   figure.code-block {
     margin: 16px 0 20px;
     border-radius: 16px;
     overflow: hidden;
-    background: #1d273b;
-    border: 1px solid #2e3d59;
-    box-shadow: 0 10px 24px rgba(30, 48, 84, 0.14);
+    background: linear-gradient(180deg, #1e293e 0%%, #182235 100%%);
+    border: 1px solid #304160;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.06),
+      0 12px 28px rgba(27, 46, 82, 0.16);
   }
   .code-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 9px 16px;
-    background: #25324b;
-    border-bottom: 1px solid #324262;
+    padding: 10px 16px;
+    background: rgba(41, 56, 84, 0.88);
+    border-bottom: 1px solid rgba(147, 197, 253, 0.16);
   }
   .code-dots {
     display: inline-flex;
@@ -445,27 +621,31 @@ func RenderYukiCardHTML(personaName, content string, now time.Time) string {
   }
   .code-dots i {
     display: inline-block;
-    width: 9px;
-    height: 9px;
+    width: 9.5px;
+    height: 9.5px;
     border-radius: 50%%;
   }
   .code-dots i:nth-child(1) { background: #f9a8d4; }
   .code-dots i:nth-child(2) { background: #fde68a; }
   .code-dots i:nth-child(3) { background: #7dd3fc; }
   .code-lang {
-    font-family: "Cascadia Mono", Consolas, "WenQuanYi Zen Hei Mono", ui-monospace, monospace;
-    font-size: 13px;
-    color: #bae6fd;
-    letter-spacing: 0.6px;
+    font-family: "JetBrains Mono", "Noto Sans Mono CJK SC", Consolas, "WenQuanYi Zen Hei Mono", ui-monospace, monospace;
+    font-size: 12.5px;
+    color: #cbeaff;
+    background: rgba(125, 211, 252, 0.12);
+    border: 1px solid rgba(125, 211, 252, 0.24);
+    padding: 2px 9px;
+    border-radius: 999px;
+    letter-spacing: 0.5px;
     text-transform: lowercase;
   }
   pre {
     margin: 0;
-    padding: 15px 18px;
+    padding: 16px 20px;
     color: #eef4ff;
-    font-family: "Cascadia Mono", Consolas, "WenQuanYi Zen Hei Mono", ui-monospace, monospace;
+    font-family: "JetBrains Mono", "Noto Sans Mono CJK SC", Consolas, "WenQuanYi Zen Hei Mono", ui-monospace, monospace;
     font-size: 16px;
-    line-height: 1.65;
+    line-height: 1.66;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
@@ -481,85 +661,114 @@ func RenderYukiCardHTML(personaName, content string, now time.Time) string {
     margin: 16px 0 20px;
     border-collapse: separate;
     border-spacing: 0;
-    border: 1px solid #d5e6f8;
+    background: #ffffff;
+    border: 1px solid #d1e4fa;
     border-radius: 14px;
+    box-shadow: 0 5px 16px rgba(74, 121, 186, 0.06);
     overflow: hidden;
-    table-layout: fixed;
+    table-layout: auto;
     font-size: 17.5px;
-    line-height: 1.58;
+    line-height: 1.6;
+  }
+  thead tr {
+    background: linear-gradient(90deg, #ebf6ff 0%%, #f3f5ff 58%%, #fdf1f7 100%%);
   }
   th, td {
-    padding: 10px 13px;
+    padding: 11px 16px;
     text-align: left;
     vertical-align: top;
     overflow-wrap: anywhere;
-    border-bottom: 1px solid #e6f0fa;
+    border-bottom: 1px solid #e6f0fb;
   }
-  th + th, td + td { border-left: 1px solid #e6f0fa; }
+  th + th, td + td { border-left: 1px solid #e6f0fb; }
   tbody tr:last-child td { border-bottom: 0; }
   th {
-    background: #eef6ff;
-    color: #162a45;
+    background: transparent;
+    color: #162c4a;
     font-weight: 700;
+    border-bottom: 1.5px solid #cfe3fa;
   }
-  tbody tr:nth-child(even) td { background: #f9fcff; }
+  tbody tr:nth-child(even) td { background: #f8fbff; }
   .colophon {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin-top: 24px;
-    padding-top: 14px;
-    border-top: 1.5px dashed #dbe8f8;
-    font-size: 13.5px;
-    color: #7c93b2;
-    letter-spacing: 0.5px;
+    margin-top: 26px;
+    padding-top: 15px;
+    border-top: 1.5px dashed #d6e6f9;
+    font-size: 13px;
+    color: #7a92b2;
+    letter-spacing: 0.6px;
   }
   .colophon-right {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    color: #60a5fa;
-    font-weight: 600;
+    padding: 3px 11px;
+    border-radius: 999px;
+    background: linear-gradient(135deg, #eff8ff 0%%, #fff1f7 100%%);
+    border: 1px solid #dcebfc;
+    color: #4b86d6;
+    font-weight: 700;
   }
 </style>
 </head>
 <body>
 <article id="yuki-card">
   <svg class="snow-deco-top" viewBox="0 0 180 180" fill="none" aria-hidden="true">
-    <g stroke="#7dd3fc" stroke-width="2" stroke-linecap="round">
-      <line x1="90" y1="22" x2="90" y2="158"/>
-      <line x1="31" y1="56" x2="149" y2="124"/>
-      <line x1="149" y1="56" x2="31" y2="124"/>
-      <path d="M78 36L90 48L102 36M78 144L90 132L102 144"/>
-      <path d="M40 72L54 68L50 54M140 108L126 112L130 126"/>
-      <path d="M130 54L126 68L140 72M50 126L54 112L40 108"/>
+    <g stroke="#7dd3fc" stroke-width="1.8" stroke-linecap="round">
+      <line x1="90" y1="20" x2="90" y2="160"/>
+      <line x1="29" y1="55" x2="151" y2="125"/>
+      <line x1="151" y1="55" x2="29" y2="125"/>
+      <path d="M77 35L90 48L103 35M77 145L90 132L103 145"/>
+      <path d="M39 72L54 68L50 53M141 108L126 112L130 127"/>
+      <path d="M130 53L126 68L141 72M50 127L54 112L39 108"/>
     </g>
-    <circle cx="90" cy="90" r="10" fill="#fbcfe8" opacity="0.7"/>
+    <circle cx="90" cy="90" r="11" fill="#fbcfe8" opacity="0.65"/>
+    <circle cx="90" cy="90" r="5" fill="#ffffff" opacity="0.9"/>
+    <path d="M36 28L38.5 34L44.5 36.5L38.5 39L36 45L33.5 39L27.5 36.5L33.5 34Z" fill="#f9a8d4" opacity="0.72"/>
   </svg>
   <svg class="snow-deco-bottom" viewBox="0 0 140 140" fill="none" aria-hidden="true">
-    <g stroke="#f9a8d4" stroke-width="1.8" stroke-linecap="round">
-      <line x1="70" y1="24" x2="70" y2="116"/>
-      <line x1="30" y1="47" x2="110" y2="93"/>
-      <line x1="110" y1="47" x2="30" y2="93"/>
+    <g stroke="#f9a8d4" stroke-width="1.6" stroke-linecap="round">
+      <line x1="70" y1="22" x2="70" y2="118"/>
+      <line x1="28" y1="46" x2="112" y2="94"/>
+      <line x1="112" y1="46" x2="28" y2="94"/>
+      <path d="M61 34L70 43L79 34M61 106L70 97L79 106"/>
     </g>
-    <circle cx="70" cy="70" r="7" fill="#bae6fd" opacity="0.8"/>
+    <circle cx="70" cy="70" r="7.5" fill="#bae6fd" opacity="0.82"/>
+    <path d="M112 24L114 29L119 31L114 33L112 38L110 33L105 31L110 29Z" fill="#7dd3fc" opacity="0.78"/>
   </svg>
   <div class="sheet">
     <div class="ribbon"></div>
     <div class="sheet-inner">
       <header class="masthead">
         <div class="brand">
-          <svg class="emblem" viewBox="0 0 36 36" fill="none" aria-hidden="true">
-            <rect x="2" y="2" width="32" height="32" rx="11" fill="#eff8ff" stroke="#bae6fd" stroke-width="1.4"/>
+          <svg class="emblem" viewBox="0 0 40 40" fill="none" aria-hidden="true">
+            <defs>
+              <linearGradient id="yuki-badge-bg" x1="2" y1="2" x2="38" y2="38" gradientUnits="userSpaceOnUse">
+                <stop offset="0%%" stop-color="#e8f6ff"/>
+                <stop offset="100%%" stop-color="#fff0f7"/>
+              </linearGradient>
+              <linearGradient id="yuki-badge-stroke" x1="2" y1="2" x2="38" y2="38" gradientUnits="userSpaceOnUse">
+                <stop offset="0%%" stop-color="#7dd3fc"/>
+                <stop offset="100%%" stop-color="#f9a8d4"/>
+              </linearGradient>
+            </defs>
+            <rect x="2" y="2" width="36" height="36" rx="12" fill="url(#yuki-badge-bg)" stroke="url(#yuki-badge-stroke)" stroke-width="1.5"/>
             <g stroke="#38bdf8" stroke-width="1.9" stroke-linecap="round">
-              <line x1="18" y1="7" x2="18" y2="29"/>
-              <line x1="8.5" y1="12.5" x2="27.5" y2="23.5"/>
-              <line x1="27.5" y1="12.5" x2="8.5" y2="23.5"/>
+              <line x1="20" y1="8" x2="20" y2="32"/>
+              <line x1="9.6" y1="14" x2="30.4" y2="26"/>
+              <line x1="30.4" y1="14" x2="9.6" y2="26"/>
+              <path d="M17.2 11.2L20 14L22.8 11.2M17.2 28.8L20 26L22.8 28.8"/>
             </g>
-            <circle cx="18" cy="18" r="3.4" fill="#f472b6"/>
+            <circle cx="20" cy="20" r="3.6" fill="#f472b6"/>
+            <circle cx="20" cy="20" r="1.4" fill="#ffffff"/>
           </svg>
-          <span class="brand-word">YUKI'S NOTE</span>
-          <span class="persona-pill">%s · 雪球小笔记</span>
+          <div class="brand-titles">
+            <span class="brand-word">YUKI'S NOTE</span>
+            <span class="brand-sub">Snowbell Stationery</span>
+          </div>
+          <span class="persona-pill"><i class="persona-dot"></i><span>%s · 雪球小笔记</span></span>
         </div>
         <div class="meta">
           <span class="meta-snow">❄</span>
@@ -673,11 +882,128 @@ func normalizeFences(text string) string {
 	return text
 }
 
+type mdListItem struct {
+	indent  int
+	tag     string // "ul" or "ol"
+	isTask  bool
+	checked bool
+	html    string
+}
+
+type mdListBlock struct {
+	tag    string
+	indent int
+	items  []*mdListNode
+}
+
+type mdListNode struct {
+	isTask   bool
+	checked  bool
+	html     string
+	children []*mdListBlock
+}
+
+func leadingIndent(line string) int {
+	n := 0
+	for _, ch := range line {
+		switch ch {
+		case ' ':
+			n++
+		case '\t':
+			n += 2
+		default:
+			return n
+		}
+	}
+	return n
+}
+
+func renderNestedList(items []mdListItem) string {
+	if len(items) == 0 {
+		return ""
+	}
+	root := &mdListBlock{tag: items[0].tag, indent: items[0].indent}
+	stack := []*mdListBlock{root}
+
+	for _, it := range items {
+		for len(stack) > 1 && it.indent < stack[len(stack)-1].indent {
+			stack = stack[:len(stack)-1]
+		}
+		top := stack[len(stack)-1]
+		if it.indent > top.indent && len(top.items) > 0 {
+			child := &mdListBlock{tag: it.tag, indent: it.indent}
+			parent := top.items[len(top.items)-1]
+			parent.children = append(parent.children, child)
+			stack = append(stack, child)
+			top = child
+		} else if it.indent == top.indent && it.tag != top.tag && len(stack) > 1 {
+			stack = stack[:len(stack)-1]
+			parentBlock := stack[len(stack)-1]
+			if len(parentBlock.items) > 0 {
+				child := &mdListBlock{tag: it.tag, indent: it.indent}
+				parent := parentBlock.items[len(parentBlock.items)-1]
+				parent.children = append(parent.children, child)
+				stack = append(stack, child)
+				top = child
+			} else {
+				top = parentBlock
+			}
+		}
+		top.items = append(top.items, &mdListNode{
+			isTask:  it.isTask,
+			checked: it.checked,
+			html:    it.html,
+		})
+	}
+	return renderListBlock(root)
+}
+
+func renderListBlock(b *mdListBlock) string {
+	allTasks := b.tag == "ul" && len(b.items) > 0
+	if allTasks {
+		for _, item := range b.items {
+			if !item.isTask {
+				allTasks = false
+				break
+			}
+		}
+	}
+	var out strings.Builder
+	if allTasks {
+		out.WriteString(`<ul class="task-list">`)
+	} else {
+		out.WriteString("<" + b.tag + ">")
+	}
+	for _, item := range b.items {
+		if item.isTask {
+			if item.checked {
+				out.WriteString(`<li class="task-item is-done"><span class="task-box" aria-hidden="true"><svg viewBox="0 0 12 12" fill="none"><path d="M2.3 6.3L4.8 8.8L9.7 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div class="task-body"><span class="task-text">`)
+			} else {
+				out.WriteString(`<li class="task-item"><span class="task-box" aria-hidden="true"></span><div class="task-body"><span class="task-text">`)
+			}
+			out.WriteString(item.html)
+			out.WriteString(`</span>`)
+			for _, child := range item.children {
+				out.WriteString(renderListBlock(child))
+			}
+			out.WriteString(`</div></li>`)
+		} else {
+			out.WriteString("<li>")
+			out.WriteString(item.html)
+			for _, child := range item.children {
+				out.WriteString(renderListBlock(child))
+			}
+			out.WriteString("</li>")
+		}
+	}
+	out.WriteString("</" + b.tag + ">")
+	return out.String()
+}
+
 func renderMarkdownBody(content string) string {
 	var blocks []string
 	var para []string
-	var listItems []string
-	listTag := ""
+	var listItems []mdListItem
 	var tableLines []string
 	var codeLines []string
 	codeLang := ""
@@ -699,9 +1025,8 @@ func renderMarkdownBody(content string) string {
 		if len(listItems) == 0 {
 			return
 		}
-		blocks = append(blocks, "<"+listTag+">"+strings.Join(listItems, "")+"</"+listTag+">")
+		blocks = append(blocks, renderNestedList(listItems))
 		listItems = nil
-		listTag = ""
 	}
 	flushCode := func() {
 		if len(codeLines) == 0 {
@@ -832,21 +1157,36 @@ func renderMarkdownBody(content string) string {
 		if m := mdOrderedRe.FindStringSubmatch(clean); m != nil {
 			flushTable()
 			flushPara()
-			if listTag != "" && listTag != "ol" {
+			indent := leadingIndent(line)
+			if len(listItems) > 0 && indent <= listItems[0].indent && listItems[0].tag != "ol" {
 				flushList()
 			}
-			listTag = "ol"
-			listItems = append(listItems, "<li>"+renderInline(m[1])+"</li>")
+			listItems = append(listItems, mdListItem{
+				indent: indent,
+				tag:    "ol",
+				html:   renderInline(m[1]),
+			})
 			continue
 		}
 		if m := mdBulletRe.FindStringSubmatch(clean); m != nil {
 			flushTable()
 			flushPara()
-			if listTag != "" && listTag != "ul" {
+			indent := leadingIndent(line)
+			if len(listItems) > 0 && indent <= listItems[0].indent && listItems[0].tag != "ul" {
 				flushList()
 			}
-			listTag = "ul"
-			listItems = append(listItems, "<li>"+renderInline(m[1])+"</li>")
+			item := mdListItem{
+				indent: indent,
+				tag:    "ul",
+			}
+			if tm := mdTaskRe.FindStringSubmatch(m[1]); tm != nil {
+				item.isTask = true
+				item.checked = tm[1] == "x" || tm[1] == "X"
+				item.html = renderInline(tm[2])
+			} else {
+				item.html = renderInline(m[1])
+			}
+			listItems = append(listItems, item)
 			continue
 		}
 		flushList()
@@ -878,6 +1218,12 @@ func renderInline(line string) string {
 
 	escaped := html.EscapeString(masked)
 	escaped = inlineLinkRe.ReplaceAllString(escaped, `<a href="$2">$1</a>`)
+	escaped = inlineBoldItalicRe.ReplaceAllStringFunc(escaped, func(m string) string {
+		if strings.HasPrefix(m, "***") {
+			return "<strong><em>" + strings.TrimSuffix(strings.TrimPrefix(m, "***"), "***") + "</em></strong>"
+		}
+		return "<strong><em>" + strings.TrimSuffix(strings.TrimPrefix(m, "___"), "___") + "</em></strong>"
+	})
 	escaped = inlineBoldRe.ReplaceAllStringFunc(escaped, func(m string) string {
 		if strings.HasPrefix(m, "**") {
 			return "<strong>" + strings.TrimSuffix(strings.TrimPrefix(m, "**"), "**") + "</strong>"
