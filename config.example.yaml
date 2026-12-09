@@ -118,7 +118,10 @@ napcat:
   access_token: ""
   self_id: "3580583831"
   master_ids: ["737337230"]
-  known_bot_ids: ["3385516316", "3944787845"]
+  # 名字里已含 "BOT"/"机器人" 会自动识别为 BOT；known_bot_ids 用于补充无标志的 BOT QQ 号
+  known_bot_ids: []
+  # 允许在防套娃护栏下适度互动的友好 BOT 白名单（对应原版 Yuki target.whitelist）
+  bot_whitelist: ["1390249127", "3385516316", "3944787845"]
   target_groups: ["1057020972"]
   allow_all_private: true
   bubble_gap_ms: 550

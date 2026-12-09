@@ -47,4 +47,8 @@
   - **Yuki 专属「初雪手账」防刷屏卡片 + 可复制合并转发**：新增 [internal/channel/napcat/card_render.go](file:///home/asumi/snowball/internal/channel/napcat/card_render.go) 与 `adapter.go` 联动，采用浅冰蓝×樱粉明亮冬晨手账视觉（明显区隔月白深蓝夜空风格）、20px 舒适字号、`chroma/v2`（`yuki-frost` 配色）代码高亮、Playwright 自动回退系统 `/usr/bin/google-chrome` 独立无头渲染 2× PNG（绝不触碰机主 Chrome），紧跟 OneBot 合并转发供群友复制原文/代码；支持 `napcat.long_text_mode` 开关切换。
   - **修复非主人群友叫 Yuki 误输出 `[SILENT]`**：定位线上日志（`18:35:52` `前前前世` 叫 `Yuki，扮演一只小猫咪` 已通过 `RhythmGuard` 唤醒但模型因沉默惯性输出 `[SILENT]`，且文字喊名字未回填 `AddressedToSelf` 影响搭档窗）；在 `runtime.go` / `context.go` / `engine.go` 中补齐别名点名回填 `AddressedToSelf`、Layer 2 真人点名明确提醒及单次防误沉默重催护栏。
   - **验证与上线**：`go vet ./...` 0 警告，5 个核心包单测含 Playwright 真实 PNG 冒烟渲染（1.24s）全部通过，`CGO_ENABLED=0` 静态单文件重新编译并平滑重启上线（`diaries=7127`、Tavily 已写入 gitignored `config.yaml`）。
-- **当前状态**：M0–M3 + QQ 完整对话 + 异步画图软聚焦 + 浏览器 MCP + 联网/文档感知 + Yuki 初雪手账防刷屏卡片均已落地并稳定在线。
+- **对齐原版 Yuki BOT 判定、白名单与有机回复判定模型（2026-12-09）**：
+  - 核查原版 [listen_main.py](file:///home/asumi/Yuki/modules/QQNapcatListen/listen_main.py)、[engine_decision.py](file:///home/asumi/Yuki/core/engine/engine_decision.py) 与 [brain.py](file:///home/asumi/Yuki/core/brain.py) 后发现旧迁移误把原版 `target.whitelist`（允许适度互动的友好 BOT 白名单：月白/柚子等）写进了 `known_bot_ids`，且缺少按昵称 `"BOT"`/`"机器人"` 自动识 BOT，导致 `BOT 幽夜`/`BOT xxdebb1` 等被当成真人反复触发误唤醒。
+  - 在 `config.go`、`event.go`、`adapter.go`、`rhythm_guard.go`、`runtime.go` 完整对齐原版逻辑：昵称含 `"BOT"`/`"机器人"` 自动识别为 BOT + 新增 `napcat.bot_whitelist`；非白名单 BOT 静默入库绝不唤醒（`non_whitelisted_bot`）；白名单 BOT 永不触发真人强回且纯 BOT 召唤按 `desire *= 0.75` + `max_bot_chain` 防套娃；完整还原 `group_activity` 非线性升温与 10 分钟衰减、24h 三峰高斯生物钟、Sigmoid 跟风/破冰欲以及 Top-K 均值 `rag_interest`；顺手修复休眠群跳过新表情包异步打标。
+  - 验证：`go vet ./...` 0 警告，`internal/core` + `internal/channel/napcat` 全部单测通过，静态编译并热重启上线。
+- **当前状态**：M0–M3 + QQ 完整对话 + 异步画图软聚焦 + 浏览器 MCP + 联网/文档感知 + Yuki 初雪手账防刷屏卡片 + 原版 Yuki BOT/有机节律对齐均已落地并稳定在线。

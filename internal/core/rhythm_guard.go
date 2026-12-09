@@ -38,13 +38,14 @@ type GuardEval struct {
 }
 
 type groupRhythm struct {
-	// Organic Yuki state
-	energy         float64
-	desire         float64
-	topicHormone   float64
-	lastUpdateAt   time.Time
-	lastMessageAt  time.Time
-	lastReplyAt    time.Time
+	// Organic Yuki state (Energy + GroupActivity + Sigmoid Desire + TopicHormone)
+	energy        float64
+	activity      float64
+	desire        float64
+	topicHormone  float64
+	lastUpdateAt  time.Time
+	lastMessageAt time.Time
+	lastReplyAt   time.Time
 
 	// Albedo-inspired anti-spam & attention state
 	activeUntil        time.Time
@@ -148,38 +149,52 @@ func (g *RhythmGuard) NoteIncoming(ev Event, now time.Time) {
 	}
 }
 
-// bioClockMultiplier models Yuki's circadian rhythm: energetic in daytime/evening, sleepy in deep night.
-func (g *RhythmGuard) bioClockMultiplier(now time.Time) float64 {
-	h := now.In(g.loc).Hour()
+// smoothTimeWeight reproduces original Yuki's 24h circadian curve with morning/lunch/evening Gaussian peaks.
+func (g *RhythmGuard) smoothTimeWeight(now time.Time) float64 {
+	local := now.In(g.loc)
+	t := float64(local.Hour()) + float64(local.Minute())/60.0
+	var base float64
 	switch {
-	case h >= 2 && h < 7:
-		return 0.35 // deep night: slow recovery / sleepy
-	case h >= 7 && h < 10:
-		return 0.85
-	case h >= 10 && h < 23:
-		return 1.0
+	case t >= 0 && t < 1.0:
+		base = 0.7 - t*0.45
+	case t >= 1.0 && t < 7.0:
+		base = 0.25
+	case t >= 7.0 && t < 7.8:
+		base = 0.25 + ((t-7.0)/0.8)*0.45
+	case t >= 23.8:
+		base = 0.9 - (t-23.8)*0.8
 	default:
-		return 0.65 // late night
+		base = 0.9
 	}
+	peak := func(mu, sig, amp float64) float64 {
+		d := t - mu
+		return amp * math.Exp(-(d*d)/(2*sig*sig))
+	}
+	w := base + peak(8.0, 0.6, 0.5) + peak(12.8, 0.8, 0.4) + peak(20.0, 1.5, 0.4)
+	return math.Max(0.2, math.Min(1.5, w))
 }
 
-func (g *RhythmGuard) advanceOrganicLocked(st *groupRhythm, now time.Time) {
+func (g *RhythmGuard) advanceOrganicLocked(st *groupRhythm, now time.Time, boostActivity bool) {
 	if st.lastUpdateAt.IsZero() {
 		st.lastUpdateAt = now
-		return
+	} else if dtMin := now.Sub(st.lastUpdateAt).Minutes(); dtMin > 0 {
+		st.energy = math.Min(g.cfg.MaxEnergy, st.energy+dtMin*g.cfg.EnergyRecoverPerMin)
+		if st.activity > 0 {
+			st.activity *= math.Pow(g.cfg.ActivityDecay, dtMin/10.0)
+			if st.activity < 0.1 {
+				st.activity = 0
+			}
+		}
+		st.lastUpdateAt = now
 	}
-	dtMin := now.Sub(st.lastUpdateAt).Minutes()
-	if dtMin <= 0 {
-		return
+	if boostActivity {
+		st.activity += (10.0 - st.activity) * g.cfg.ActivitySensitivity
 	}
-	bio := g.bioClockMultiplier(now)
-	st.energy = math.Min(g.cfg.MaxEnergy, st.energy+dtMin*g.cfg.EnergyRecoverPerMin*bio)
-	// Desire to chime in grows gently during silence (capped at 60).
-	if !st.lastReplyAt.IsZero() {
-		silentMin := now.Sub(st.lastReplyAt).Minutes()
-		st.desire = math.Min(60, silentMin*0.8*bio)
-	}
-	st.lastUpdateAt = now
+	recent := math.Min(st.activity/5.0, 1.0)
+	followDesire := recent * 80.0 * (st.energy / 100.0)
+	iceBreakDesire := (1.0 - recent) * 60.0 * math.Max(0, (st.energy-60.0)/40.0)
+	totalDesire := math.Max(followDesire, iceBreakDesire) * g.smoothTimeWeight(now)
+	st.desire = 100.0 / (1.0 + math.Exp(-g.cfg.SigmoidAlpha*(totalDesire-g.cfg.SigmoidCentre)))
 }
 
 // Evaluate decides whether an incoming batch should wake the main LLM or stay stored silently.
@@ -203,24 +218,33 @@ func (g *RhythmGuard) Evaluate(channel string, batch []Event, ragInterest float6
 	}
 
 	st := g.stateLocked(channel, now)
-	g.advanceOrganicLocked(st, now)
 	st.lastMessageAt = now
 
 	hasHuman := false
-	addressed := false
+	hasWhitelistedBot := false
+	humanAddressed := false
+	botMentionedSelf := false
 	allAddressedToOther := len(batch) > 0
 	isMasterPresent := false
 	hasQuestion := false
 
 	for _, ev := range batch {
 		lower := strings.ToLower(ev.Content)
+		mentionsSelf := ev.AddressedToSelf || g.mentionsAlias(lower)
 		if !ev.Actor.IsBot {
 			hasHuman = true
+			if mentionsSelf {
+				humanAddressed = true
+			}
+		} else {
+			if ev.Actor.IsWhitelistedBot {
+				hasWhitelistedBot = true
+			}
+			if mentionsSelf {
+				botMentionedSelf = true
+			}
 		}
-		if ev.AddressedToSelf || g.mentionsAlias(lower) {
-			addressed = true
-		}
-		if !ev.AddressedToOther || ev.AddressedToSelf {
+		if !ev.AddressedToOther || mentionsSelf {
 			allAddressedToOther = false
 		}
 		if ev.Actor.IsMaster || (g.masterName != "" && strings.Contains(lower, g.masterName)) {
@@ -232,13 +256,16 @@ func (g *RhythmGuard) Evaluate(channel string, batch []Event, ragInterest float6
 	}
 	botOnly := !hasHuman
 
+	// Only boost group activity for real humans or whitelisted friendly bots.
+	g.advanceOrganicLocked(st, now, hasHuman || hasWhitelistedBot)
+
 	// Any human speaking resets the consecutive bot-to-bot banter counter.
 	if hasHuman {
 		st.botChain = 0
 		st.botCooldownUntil = time.Time{}
 	}
 
-	// Update Yuki's TopicHormone using top diary semantic relevance (ragInterest 0..1).
+	// Update Yuki's TopicHormone using average diary semantic relevance (ragInterest 0..1).
 	clampedInterest := math.Max(0, math.Min(1, ragInterest))
 	st.topicHormone = math.Min(100, st.topicHormone*0.60+clampedInterest*80.0)
 
@@ -255,15 +282,21 @@ func (g *RhythmGuard) Evaluate(channel string, batch []Event, ragInterest float6
 		base.Reason = "sticker_only"
 		return base
 	}
-	// Hard Guardrail 2: explicitly @mentioning someone else belongs to another thread.
-	if allAddressedToOther {
+	// Hard Guardrail 2: non-whitelisted BOT messages are recorded silently and never wake Yuki (original Yuki rule).
+	if botOnly && !hasWhitelistedBot {
+		base.Decision = DecisionStoreOnly
+		base.Reason = "non_whitelisted_bot"
+		return base
+	}
+	// Hard Guardrail 3: explicitly @mentioning someone else (without addressing Yuki) belongs to another thread.
+	if allAddressedToOther && !humanAddressed {
 		base.Decision = DecisionStoreOnly
 		base.Reason = "addressed_to_other"
 		return base
 	}
-	// Hard Guardrail 3: bounded bot-to-bot banter.
+	// Hard Guardrail 4: whitelisted BOT-only batches never force-wake; apply anti-loop damping & chain cooldown.
 	if botOnly {
-		if !addressed {
+		if !botMentionedSelf {
 			base.Decision = DecisionStoreOnly
 			base.Reason = "unaddressed_bot_chatter"
 			return base
@@ -273,10 +306,13 @@ func (g *RhythmGuard) Evaluate(channel string, batch []Event, ragInterest float6
 			base.Reason = "bot_chain_cooldown"
 			return base
 		}
+		// Original Yuki anti-loop damping: pure BOT call scales desire by 0.75 and still goes through organic scoring.
+		st.desire *= 0.75
+		base.Desire = st.desire
 	}
 
-	// Priority 1: Directly addressed (@mention, name, reply to self, poke).
-	if addressed {
+	// Priority 1: Real human directly addressed Yuki (@mention, name, reply to self, poke).
+	if humanAddressed {
 		st.silentStreak = 0
 		st.unaddressedReplies = 0
 		st.activeUntil = now.Add(time.Duration(g.cfg.ActiveWindowSeconds) * time.Second)
@@ -371,7 +407,7 @@ func (g *RhythmGuard) MarkSpoke(channel string, eval GuardEval, addressed bool, 
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	st := g.stateLocked(channel, now)
-	g.advanceOrganicLocked(st, now)
+	g.advanceOrganicLocked(st, now, false)
 
 	st.energy = math.Max(0, st.energy-g.cfg.ReplyEnergyCost)
 	st.desire = 0
@@ -451,7 +487,7 @@ func (g *RhythmGuard) StatusLine(channel string, isMaster bool, routeSummary str
 		}
 	}
 	st := g.stateLocked(channel, now)
-	g.advanceOrganicLocked(st, now)
+	g.advanceOrganicLocked(st, now, false)
 
 	parts := []string{
 		fmt.Sprintf("模式 %s", mode),

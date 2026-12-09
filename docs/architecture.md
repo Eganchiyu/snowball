@@ -103,9 +103,11 @@ seed/
    - 普通群聊：`group_debounce_ms = 30000`（30 秒攒批，新消息重置倒计时）；
    - 被 `@` / 叫名字（`yuki`/`雪球`/`小雪`）或回复 Yuki：`group_addressed_debounce_ms = 1800`（1.8 秒快回）；
    - 刷新出桶前执行 `SplitBatchByMaster` 信任切片，防止路人混入主人权限回合。
-2. **两道省钱关卡（`internal/core/rhythm_guard.go`）**：
-   - **本地零费用拦截**：休眠群（默认全关）、纯表情包、`@` 别人、未点名 BOT 闲聊、Bot 互聊超限冷却、闭麦词静音、低精力且无主人在场、或综合积分 `energy*0.4 + desire*0.2 + hormone*0.2 + bonus < 50` → `[GUARD] skip`（仅入库，**0 LLM token**）。
-   - **有机唤醒**：被直接点名、活跃搭档追问窗（隔离路人、上限 3 轮）、或精力/话题激素达标 → 进入 `Engine.ProcessTurn`；模型读完语境仍不想说话时输出 `[SILENT]` 静默。
+2. **两道省钱关卡与原版 Yuki BOT/有机节律对齐（`internal/core/rhythm_guard.go`）**：
+   - **原版 BOT 识别与白名单**：群名片/昵称含 `"BOT"` 或 `"机器人"` 自动判为 BOT（另支持 `known_bot_ids` 补充）；非白名单 BOT 仅静默入库永不唤醒（`non_whitelisted_bot`）；白名单友好 BOT（`napcat.bot_whitelist`，对应原版 `target.whitelist`）不触发真人强制点名，纯 BOT 提及 Yuki 时按原版防套娃机制 `desire *= 0.75` 并受 `max_bot_chain` 冷却约束；
+   - **原版群活跃度 + 24h 高斯生物钟 + Sigmoid 说话欲**：每波人类/白名单消息非线性提升 `group_activity`（每 10 分钟 `*= 0.70` 衰减），融合早/午/晚三峰平滑生物钟与 Sigmoid 映射计算跟风/破冰欲；`rag_interest` 取 Top-K 召回日记平均语义分防激素虚高锁死 100；
+   - **本地零费用拦截**：休眠群（同时跳过新表情包异步打标）、纯表情包、非白名单 BOT、`@` 别人、未点名 BOT 闲聊、Bot 互聊超限冷却、闭麦词静音、低精力且无主人在场、或综合积分 `energy*0.4 + desire*0.2 + hormone*0.2 + bonus < 50` → `[GUARD] skip`（仅入库，**0 LLM token**）；
+   - **真人直呼必回**：非 BOT 真人直接 `@`/喊名字/回复/戳 Yuki 立即 1.8s 快回，并在 Layer 2 明确标示点名提醒与 `Engine` 防误 `[SILENT]` 单次重催保底。
 3. **回合内续接（`internal/core/midturn.go`）**：多步工具回合进行中收到同频道新消息，拦截入 `activeTurnInbox` 在步间注入续接（主人回合严格只允许主人消息插队）。
 
 ---

@@ -128,6 +128,10 @@ type RhythmConfig struct {
 	ReplyEnergyCost        float64 `yaml:"reply_energy_cost"`
 	EnergyRecoverPerMin    float64 `yaml:"energy_recover_per_min"`
 	ReplyThreshold         float64 `yaml:"reply_threshold"`
+	ActivitySensitivity    float64 `yaml:"activity_sensitivity"`
+	ActivityDecay          float64 `yaml:"activity_decay"`
+	SigmoidCentre          float64 `yaml:"sigmoid_centre"`
+	SigmoidAlpha           float64 `yaml:"sigmoid_alpha"`
 	ActiveWindowSeconds    int     `yaml:"active_window_seconds"`
 	PartnerWindowSeconds   int     `yaml:"partner_window_seconds"`
 	MaxPartnerFollowUps    int     `yaml:"max_partner_follow_ups"`
@@ -155,6 +159,7 @@ type NapCatConfig struct {
 	SelfID          string   `yaml:"self_id"`
 	MasterIDs       []string `yaml:"master_ids"`
 	KnownBotIDs     []string `yaml:"known_bot_ids"`
+	BotWhitelist    []string `yaml:"bot_whitelist"` // friendly BOT QQ IDs allowed to interact under anti-loop guardrails (original Yuki target.whitelist)
 	TargetGroups    []string `yaml:"target_groups"`
 	AllowAllPrivate bool     `yaml:"allow_all_private"`
 	BubbleGapMs     int      `yaml:"bubble_gap_ms"`
@@ -205,6 +210,10 @@ func Default() *Config {
 			ReplyEnergyCost:        12,
 			EnergyRecoverPerMin:    1.6,
 			ReplyThreshold:         50,
+			ActivitySensitivity:    0.10,
+			ActivityDecay:          0.70,
+			SigmoidCentre:          50.0,
+			SigmoidAlpha:           0.08,
 			ActiveWindowSeconds:    45,
 			PartnerWindowSeconds:   90,
 			MaxPartnerFollowUps:    3,
@@ -336,6 +345,18 @@ func (c *Config) Normalize() {
 	if c.Rhythm.ReplyThreshold <= 0 {
 		c.Rhythm.ReplyThreshold = 50
 	}
+	if c.Rhythm.ActivitySensitivity <= 0 || c.Rhythm.ActivitySensitivity > 1 {
+		c.Rhythm.ActivitySensitivity = 0.10
+	}
+	if c.Rhythm.ActivityDecay <= 0 || c.Rhythm.ActivityDecay >= 1 {
+		c.Rhythm.ActivityDecay = 0.70
+	}
+	if c.Rhythm.SigmoidCentre <= 0 {
+		c.Rhythm.SigmoidCentre = 50.0
+	}
+	if c.Rhythm.SigmoidAlpha <= 0 {
+		c.Rhythm.SigmoidAlpha = 0.08
+	}
 	if c.Rhythm.ActiveWindowSeconds <= 0 {
 		c.Rhythm.ActiveWindowSeconds = 45
 	}
@@ -445,7 +466,7 @@ func (c *Config) IsMasterID(userID string) bool {
 	return false
 }
 
-// IsKnownBotID reports whether userID is another known QQ bot.
+// IsKnownBotID reports whether userID is explicitly configured as a known QQ bot.
 func (c *Config) IsKnownBotID(userID string) bool {
 	uid := strings.TrimSpace(userID)
 	if uid == "" {
@@ -457,6 +478,29 @@ func (c *Config) IsKnownBotID(userID string) bool {
 		}
 	}
 	return false
+}
+
+// IsWhitelistedBotID reports whether userID is a friendly bot allowed to bypass hard bot drop (original Yuki target.whitelist).
+func (c *Config) IsWhitelistedBotID(userID string) bool {
+	uid := strings.TrimSpace(userID)
+	if uid == "" {
+		return false
+	}
+	for _, id := range c.NapCat.BotWhitelist {
+		if strings.TrimSpace(id) == uid {
+			return true
+		}
+	}
+	return false
+}
+
+// IsBotSender matches original Yuki's bot detection: display name contains "BOT" or "机器人",
+// or userID is listed in known_bot_ids / bot_whitelist.
+func (c *Config) IsBotSender(userID, displayName string) bool {
+	if c.IsKnownBotID(userID) || c.IsWhitelistedBotID(userID) {
+		return true
+	}
+	return strings.Contains(displayName, "BOT") || strings.Contains(displayName, "机器人")
 }
 
 // Location returns the configured time zone (default UTC+8).

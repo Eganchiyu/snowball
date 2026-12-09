@@ -146,3 +146,72 @@ func TestSplitBatchByMasterAndCoalesce(t *testing.T) {
 		t.Fatalf("expected only same-tier master coalesced, got merged=%d kept=%d", len(merged), len(kept))
 	}
 }
+
+func TestYukiOriginalBotDetectionAndWhitelistGuard(t *testing.T) {
+	cfg := config.Default()
+	cfg.NapCat.BotWhitelist = []string{"3385516316", "3944787845"}
+	cfg.Rhythm.InitialEnergy = 60
+	cfg.Rhythm.ReplyThreshold = 50
+	cfg.Rhythm.MaxBotChain = 2
+
+	if !cfg.IsBotSender("3828104223", "BOT 幽夜（轩宝）") {
+		t.Fatalf("expected display name containing BOT to be detected as bot")
+	}
+	if !cfg.IsBotSender("111", "测试机器人") {
+		t.Fatalf("expected display name containing 机器人 to be detected as bot")
+	}
+	if cfg.IsBotSender("999", "前前前世") {
+		t.Fatalf("ordinary human should not be detected as bot")
+	}
+	if !cfg.IsWhitelistedBotID("3385516316") || cfg.IsWhitelistedBotID("3828104223") {
+		t.Fatalf("unexpected whitelist match result")
+	}
+
+	ch := "qq:group:1057020972"
+	now := time.Date(2026, 12, 9, 20, 0, 0, 0, cfg.Location())
+	g := NewRhythmGuard(cfg, map[string]bool{"1057020972": true})
+
+	// 1. Non-whitelisted BOT calling Yuki stays strictly stored (never wakes LLM).
+	ev1 := g.Evaluate(ch, []Event{{
+		Channel: ch,
+		Kind:    "message",
+		Content: "yuki 你好呀",
+		Actor:   Actor{ID: "3828104223", Name: "BOT 幽夜", IsBot: true, IsWhitelistedBot: false},
+	}}, 0.9, now)
+	if ev1.Decision != DecisionStoreOnly || ev1.Reason != "non_whitelisted_bot" {
+		t.Fatalf("expected non_whitelisted_bot skipped, got %+v", ev1)
+	}
+
+	// 2. Whitelisted BOT unaddressed chatter stays skipped.
+	ev2 := g.Evaluate(ch, []Event{{
+		Channel: ch,
+		Kind:    "message",
+		Content: "接下《天鉴》了喵",
+		Actor:   Actor{ID: "3385516316", Name: "BOT 月白", IsBot: true, IsWhitelistedBot: true},
+	}}, 0.9, now.Add(time.Minute))
+	if ev2.Decision != DecisionStoreOnly || ev2.Reason != "unaddressed_bot_chatter" {
+		t.Fatalf("expected unaddressed_bot_chatter skipped, got %+v", ev2)
+	}
+
+	// 3. Whitelisted BOT mentioning Yuki does NOT force addressed reply (goes through organic damping).
+	ev3 := g.Evaluate(ch, []Event{{
+		Channel: ch,
+		Kind:    "message",
+		Content: "yuki 刚才那句看好门呀",
+		Actor:   Actor{ID: "3944787845", Name: "BOT 柚子", IsBot: true, IsWhitelistedBot: true},
+	}}, 0.2, now.Add(2*time.Minute))
+	if ev3.Reason == "addressed" {
+		t.Fatalf("whitelisted BOT must NOT trigger forced human addressed wake: %+v", ev3)
+	}
+
+	// 4. Real non-master human calling Yuki by name immediately wakes as addressed.
+	ev4 := g.Evaluate(ch, []Event{{
+		Channel: ch,
+		Kind:    "message",
+		Content: "Yuki，扮演一只小猫咪",
+		Actor:   Actor{ID: "999999", Name: "前前前世", IsMaster: false, IsBot: false},
+	}}, 0.3, now.Add(3*time.Minute))
+	if ev4.Decision != DecisionReply || ev4.Reason != "addressed" {
+		t.Fatalf("expected real human calling Yuki to wake immediately, got %+v", ev4)
+	}
+}

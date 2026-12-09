@@ -75,10 +75,10 @@ func (r *Runtime) Submit(ev Event) {
 	}
 
 	isGroup := strings.Contains(ev.Channel, ":group:")
-	if isGroup && !ev.AddressedToSelf && r.Guard != nil && r.Guard.mentionsAlias(strings.ToLower(ev.Content)) {
+	if isGroup && !ev.Actor.IsBot && !ev.AddressedToSelf && r.Guard != nil && r.Guard.mentionsAlias(strings.ToLower(ev.Content)) {
 		ev.AddressedToSelf = true
 	}
-	isAddressed := ev.AddressedToSelf
+	isAddressed := !ev.Actor.IsBot && ev.AddressedToSelf
 
 	r.debMu.Lock()
 	b := r.pending[ev.Channel]
@@ -338,14 +338,22 @@ func (r *Runtime) probeRAGInterest(ctx context.Context, channel string, batch []
 		return 0
 	}
 	chatID := strings.TrimPrefix(channel, "qq:group:")
+	topK := r.Engine.Config.Memory.RecallTopK
+	if topK <= 0 {
+		topK = 5
+	}
 	hits, err := r.Engine.Store.SearchDiaries(ctx, q, memory.SearchOptions{
 		ChatID: chatID,
-		Limit:  1,
+		Limit:  topK,
 	})
 	if err != nil || len(hits) == 0 {
 		return 0
 	}
-	return hits[0].Relevance
+	sum := 0.0
+	for _, h := range hits {
+		sum += h.Relevance
+	}
+	return sum / float64(len(hits))
 }
 
 func (r *Runtime) persistSkippedBatch(batch []Event) {

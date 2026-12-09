@@ -202,14 +202,21 @@ func (a *Adapter) dispatchFrame(ctx context.Context, raw []byte) {
 		}
 		go func() {
 			name := a.ResolveUserName(ctx, gid, uid)
+			isBot := a.cfg.IsBotSender(uid, name)
 			a.runtime.Submit(core.Event{
-				ID:              fmt.Sprintf("poke-%d", time.Now().UnixNano()),
-				Source:          "qq",
-				Channel:         ch,
-				Actor:           core.Actor{ID: uid, Name: name, IsMaster: a.cfg.IsMasterID(uid), IsBot: a.cfg.IsKnownBotID(uid)},
+				ID:      fmt.Sprintf("poke-%d", time.Now().UnixNano()),
+				Source:  "qq",
+				Channel: ch,
+				Actor: core.Actor{
+					ID:               uid,
+					Name:             name,
+					IsMaster:         a.cfg.IsMasterID(uid),
+					IsBot:            isBot,
+					IsWhitelistedBot: isBot && a.cfg.IsWhitelistedBotID(uid),
+				},
 				Kind:            "poke",
 				Content:         "（戳了戳你）",
-				AddressedToSelf: true,
+				AddressedToSelf: !isBot,
 				Timestamp:       time.Now().UTC(),
 			})
 		}()
@@ -225,7 +232,6 @@ func (a *Adapter) dispatchFrame(ctx context.Context, raw []byte) {
 		return
 	}
 	isMaster := a.cfg.IsMasterID(uid)
-	isBot := a.cfg.IsKnownBotID(uid)
 	actorName := strings.TrimSpace(env.Sender.Card)
 	if actorName == "" {
 		actorName = strings.TrimSpace(env.Sender.Nickname)
@@ -233,6 +239,8 @@ func (a *Adapter) dispatchFrame(ctx context.Context, raw []byte) {
 	if actorName == "" {
 		actorName = uid
 	}
+	isBot := a.cfg.IsBotSender(uid, actorName)
+	isWhitelistedBot := isBot && a.cfg.IsWhitelistedBotID(uid)
 
 	var channel string
 	isGroup := env.MessageType == "group"
@@ -260,7 +268,13 @@ func (a *Adapter) dispatchFrame(ctx context.Context, raw []byte) {
 		}
 
 		// Zero-LLM fast-path for Yuki control commands (/开启 /关闭 /切换 /查询 /刷新 /日记 /整理 /抽图).
-		actor := core.Actor{ID: uid, Name: actorName, IsMaster: isMaster, IsBot: isBot}
+		actor := core.Actor{
+			ID:               uid,
+			Name:             actorName,
+			IsMaster:         isMaster,
+			IsBot:            isBot,
+			IsWhitelistedBot: isWhitelistedBot,
+		}
 		if a.tryHandleCommand(ctx, channel, gid, isGroup, actor, env.MessageID.String(), text) {
 			return
 		}
@@ -840,6 +854,16 @@ func (a *Adapter) tryHandleCommand(ctx context.Context, channel, gid string, isG
 	return false
 }
 
+func (a *Adapter) shouldCaptionStickers(gid string) bool {
+	if gid == "" || gid == "0" {
+		return true
+	}
+	if a.runtime == nil || a.runtime.Guard == nil {
+		return false
+	}
+	return a.runtime.Guard.IsGroupActive(gid)
+}
+
 func (a *Adapter) isAllowedGroup(gid string) bool {
 	if len(a.cfg.NapCat.TargetGroups) == 0 {
 		return true
@@ -913,7 +937,7 @@ func (a *Adapter) parseSegments(ctx context.Context, raw json.RawMessage, selfID
 						caption = c
 					}
 				}
-				if caption == "" && depth == 0 && url != "" {
+				if caption == "" && depth == 0 && url != "" && a.shouldCaptionStickers(gid) {
 					if dlPath, hashHex, err := a.downloadMedia(ctx, url); err == nil {
 						localPath = dlPath
 						if c, ok := a.runtime.Engine.Store.GetStickerCaption("sha256:" + hashHex); ok {
@@ -951,7 +975,7 @@ func (a *Adapter) parseSegments(ctx context.Context, raw json.RawMessage, selfID
 			if caption == "" {
 				caption = summary
 			}
-			if caption == "" && depth == 0 && url != "" {
+			if caption == "" && depth == 0 && url != "" && a.shouldCaptionStickers(gid) {
 				if dlPath, hashHex, err := a.downloadMedia(ctx, url); err == nil {
 					if c, ok := a.runtime.Engine.Store.GetStickerCaption("sha256:" + hashHex); ok {
 						caption = c

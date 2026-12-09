@@ -7,10 +7,11 @@ import (
 
 // Actor identifies who originated an Event.
 type Actor struct {
-	ID       string
-	Name     string
-	IsMaster bool
-	IsBot    bool
+	ID               string
+	Name             string
+	IsMaster         bool
+	IsBot            bool
+	IsWhitelistedBot bool
 }
 
 // MediaAttachment represents a local image/sticker/file/video/record attached to an Event.
