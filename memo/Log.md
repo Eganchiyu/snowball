@@ -40,4 +40,6 @@
 - **画图系统完整迁移 + KV-Cache 友好软聚焦升级（2026-12-09）**：
   - 完整迁入 Yuki 原版艺术总监长指南（四段式导演指令、精确计数、默认 `background="opaque"` 铁律、`input_fidelity`、`BuildReferenceLegend` 多参考图防串脸绑定）与异步非阻塞生图池 [internal/art/jobs.go](file:///home/asumi/snowball/internal/art/jobs.go)（`art_draw` 立刻返回、同群并行、画完自动发图 + 回调 `art_done` 携成品预览自检、Layer 2 `[后台画图中]` 进度条）。
   - 新增轻量跨轮软聚焦 [internal/core/focus.go](file:///home/asumi/snowball/internal/core/focus.go)（`SoftFocusManager`）与 `Event.HistorySummary`：Layer 0 静态前缀与 Eager 工具序列 100% 恒定保 KV Cache；长指南仅在首次进入 `art`/`browser` 时一次性投喂，连续 `/抽图` 或多轮改图免重复灌入 900 tokens 指南（仅附 ~45 tokens 一行提示），且绝不写入 Layer 1 `state.db::events`；调 `art_finish` 或连续 4 轮闲置自动退场；`llm.max_tool_steps` 放宽至 `15`。
+- **跨会话交接文档落盘（2026-12-09）**：
+  - 新增 [docs/HANDOFF.md](file:///home/asumi/snowball/docs/HANDOFF.md)，完整整理 Yuki 与 Albedo 双参考仓库定位、机主偏好的设计语言与防烧钱铁律、已完成里程碑与运行态、以及下一阶段待优化点与候选路线图。
 - **当前状态**：三阶段 + 完整画图软聚焦升级已全部编译验证、提交并热重启上线；Snowball Go（`diaries=7122`、`stickers=66`、原生视觉 + 异步 `art` 画图软聚焦 + `browser` MCP）+ ONNX Sidecar 稳定在线。
