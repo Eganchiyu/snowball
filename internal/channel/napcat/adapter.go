@@ -588,16 +588,29 @@ func (a *Adapter) tryHandleCommand(ctx context.Context, channel, gid string, isG
 		gacha := art.NewGacha(a.runtime.Engine.Seed.Dir, a.cfg.Art)
 		draw := gacha.Draw()
 		assets := art.NewAssetStore(a.runtime.Engine.Seed.Dir)
-		a.logger.Info("[CMD] /抽图", "ch", channel, "who", actor.Name, "source", draw.Source, "rating", draw.Rating, "note", arg)
+		freshFocus := true
+		if a.runtime.Engine.Focus != nil {
+			freshFocus = a.runtime.Engine.Focus.Enter(channel, "art", 4)
+		}
+		a.logger.Info("[CMD] /抽图", "ch", channel, "who", actor.Name, "source", draw.Source, "rating", draw.Rating, "fresh", freshFocus, "note", arg)
 
 		var promptText strings.Builder
-		promptText.WriteString("（发起了 /抽图 灵感创作指令，画图工具组 art 已自动展开）\n")
-		if arg != "" {
-			promptText.WriteString("对方附言：" + arg + "\n")
+		if freshFocus {
+			promptText.WriteString(art.BuildArtStartGuide(assets))
+			promptText.WriteString("\n\n")
 		}
-		promptText.WriteString(fmt.Sprintf("随机抽到的灵感卡（%s/%s）：%s\n", draw.Source, draw.Rating, draw.Prompt))
-		promptText.WriteString("已登记角色参考库：\n" + assets.FormatSummary() + "\n")
-		promptText.WriteString("请把灵感卡和对方附言自然融合（如画 Yuki/主人/群友请直接在 generate_image 的 references 里填角色名保持人设一致，默认未指明角色时画 Yuki 自己），调用 generate_image 画出来，满意后用 send_message(images=[file_path], bubbles=[...]) 发给大家～")
+		promptText.WriteString(fmt.Sprintf("【系统直达 /抽图 指令】已为你自动完成抽卡（来源:%s / 分级:%s）：\n%s\n", draw.Source, draw.Rating, draw.Prompt))
+		if arg != "" {
+			promptText.WriteString(fmt.Sprintf("对方附带自定义要求：「%s」（请务必优先满足该要求，选用指定角色立绘/人物/动作，并将上方抽卡灵感融入风格与场景）。\n", arg))
+		} else {
+			promptText.WriteString("请把上方灵感卡改写为完整的四段式画面描述（默认未指定角色时画 Yuki 自己，assets=[\"yuki\"]）。\n")
+		}
+		promptText.WriteString("请立即调用 `art_draw` 提交后台绘画（无需干等，提交后自然回一句即可；**先不要调 `art_finish`**，保持创作模式方便继续抽图或精修）。")
+
+		histSummary := "/抽图"
+		if arg != "" {
+			histSummary = "/抽图 " + arg
+		}
 
 		a.runtime.Submit(core.Event{
 			ID:              "gacha-" + msgID,
@@ -606,6 +619,7 @@ func (a *Adapter) tryHandleCommand(ctx context.Context, channel, gid string, isG
 			Actor:           actor,
 			Kind:            "message",
 			Content:         promptText.String(),
+			HistorySummary:  histSummary,
 			PlatformMsgID:   msgID,
 			AddressedToSelf: true,
 			PreloadGroups:   []string{"art"},

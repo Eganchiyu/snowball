@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"snowball/internal/art"
 	"snowball/internal/channel/napcat"
 	"snowball/internal/config"
 	"snowball/internal/core"
@@ -356,13 +357,23 @@ func runDaemon(args []string) {
 		adapter = napcat.NewAdapter(cfg, rt, llmClient, logger)
 		eng.Sender = adapter
 	}
-	tools.RegisterBuiltin(eng)
+	var artPool *art.JobPool
+	if cfg.Art.Enabled {
+		artPool = art.NewJobPool(art.NewGenerator(cfg.Art), eng.Sender, rt.Submit, logger)
+	}
+	tools.RegisterBuiltinWithArtPool(eng, artPool)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
 	mcpClients := mountMCPServers(ctx, cfg.MCP, eng.Tools, logger)
 	defer closeMCPClients(mcpClients)
+	eng.Tools.SetGroupGuide("browser", func() string {
+		return "【浏览器操作指南】已展开 mcp_browser_open / mcp_browser_action / mcp_browser_close（复用宿主机 Chrome 登录态，用完自动关闭）。\n" +
+			"- 保持 Yuki 可爱灵巧的少女语气和主见，别写客服腔或机械流水账。\n" +
+			"- 连贯动作优先放进 `mcp_browser_action(steps=[...])` 一次性批量执行；支持 `#编号`/`e编号`/`css:选择器`/`\"x,y\"` 定位与 `extract` 批量提取。\n" +
+			"- 逛完请调 `mcp_browser_close` 收起浏览器；想发截图给群友直接把返回路径放进 `send_message(images=[path])`。"
+	})
 
 	diaries, vecs, _, _, _ := st.Stats()
 	logger.Info("snowball initialized",

@@ -33,6 +33,7 @@ type GenerateRequest struct {
 	Quality        string
 	Background     string
 	InputFidelity  string
+	OutputFormat   string
 }
 
 // GenerateResult returns the saved local image path and applied metadata.
@@ -86,7 +87,7 @@ type imageAttempt struct {
 	extras            map[string]string
 }
 
-func buildAttempts(size, model string, hasRefs bool, quality, background, inputFidelity string) []imageAttempt {
+func buildAttempts(size, model string, hasRefs bool, quality, background, inputFidelity, outputFormat string) []imageAttempt {
 	isGPTImage := strings.Contains(strings.ToLower(model), "gpt-image")
 	q := strings.ToLower(strings.TrimSpace(quality))
 	if q != "low" && q != "medium" && q != "high" && q != "auto" {
@@ -98,7 +99,11 @@ func buildAttempts(size, model string, hasRefs bool, quality, background, inputF
 	}
 	bg := strings.ToLower(strings.TrimSpace(background))
 	if bg != "opaque" && bg != "transparent" && bg != "auto" {
-		bg = ""
+		if isGPTImage {
+			bg = "opaque"
+		} else {
+			bg = ""
+		}
 	}
 	fid := strings.ToLower(strings.TrimSpace(inputFidelity))
 	if !hasRefs || (fid != "low" && fid != "high") {
@@ -106,6 +111,14 @@ func buildAttempts(size, model string, hasRefs bool, quality, background, inputF
 			fid = "high"
 		} else {
 			fid = ""
+		}
+	}
+	fmtVal := strings.ToLower(strings.TrimSpace(outputFormat))
+	if fmtVal != "png" && fmtVal != "webp" && fmtVal != "jpeg" {
+		if bg == "transparent" {
+			fmtVal = "png"
+		} else {
+			fmtVal = ""
 		}
 	}
 
@@ -119,6 +132,9 @@ func buildAttempts(size, model string, hasRefs bool, quality, background, inputF
 	if fid != "" {
 		full["input_fidelity"] = fid
 	}
+	if fmtVal != "" {
+		full["output_format"] = fmtVal
+	}
 
 	var out []imageAttempt
 	add := func(sz string, rf bool, ex map[string]string) {
@@ -129,14 +145,18 @@ func buildAttempts(size, model string, hasRefs bool, quality, background, inputF
 		out = append(out, imageAttempt{size: sz, useResponseFormat: rf, extras: cp})
 	}
 
-	// Tier 1: full options with b64_json, then without response_format (some gpt-image gateways reject response_format).
+	// Tier 1: full options, then strip input_fidelity/output_format, then quality only, then bare.
 	if len(full) > 0 {
 		add(size, true, full)
 		add(size, false, full)
 	}
 	if q != "" {
-		add(size, true, map[string]string{"quality": q})
-		add(size, false, map[string]string{"quality": q})
+		mid := map[string]string{"quality": q}
+		if bg == "transparent" {
+			mid["background"] = "transparent"
+		}
+		add(size, true, mid)
+		add(size, false, mid)
 	}
 	add(size, true, nil)
 	add(size, false, nil)
@@ -164,7 +184,7 @@ func (g *Generator) Generate(ctx context.Context, req GenerateRequest) (Generate
 	}
 
 	size := ResolveImageSize(req.Size, req.AspectRatio)
-	attempts := buildAttempts(size, g.cfg.Model, len(req.ReferencePaths) > 0, req.Quality, req.Background, req.InputFidelity)
+	attempts := buildAttempts(size, g.cfg.Model, len(req.ReferencePaths) > 0, req.Quality, req.Background, req.InputFidelity, req.OutputFormat)
 
 	var lastErr error
 	var imgBytes []byte

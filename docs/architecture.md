@@ -116,7 +116,11 @@ seed/
   - **入站全解析**：普通图片自动下载缓存至 `seed/media_cache/`（7 天 / 500 MB 自动清理），视觉 Provider 发送前自动等比缩放（≤1280px）+ JPEG 转 `data:` URI 内联；表情包优先命中 3,231 条 `sticker_cache`，未命中时后台单协程异步识图打标入库；完整解析 `json`/`xml` 分享卡片、`file`（含大小与 `file_id`）、`face` 小黄脸映射、`video`/`record`、`poke`/被 `@` 群名片解析与洁净 `reply` 引用摘要。
   - **出站全能力与原生查询**：`send_message` 支持 `bubbles`/`text`/`meme`/`images`（本地原图 `base64://` 直发）/`files`（`upload_group_file`/`upload_private_file`）/`reply_to`/`at`（支持昵称解析）；内置 `send_master_private`（悄悄私聊主人并写入私聊历史）、增强 `qq_poke`（支持昵称解析）与 `qq_action`（`group_members`/`user_info`/`group_files`/`download_group_file`/`group_history`/`send_like`）。
 - **表情包发送（`internal/memory/stickers.go`）**：66 张已标注原图 + 768d 向量，结合语义点积、情绪标签与最近 4 张去重惩罚自然选图；双兼容 `send_message(meme="...")` 与 `[MEME:xxx]`，走 `base64://` + `sub_type: 1`。
-- **纯 Go 原生画图与 `/抽图`（`internal/art/` & `internal/tools/art.go`）**：默认注册为延迟工具组 `art`（`generate_image` / `art_gacha` / `art_asset`，平时 0 Schema 污染）；支持 OpenAI Images 兼容接口文生图与最多 4 张角色立绘参考图编辑（自动 400 参数降级链），直接通过角色名/别名挂载 `seed/assets/character/` 下 15 套已迁入立绘；`/抽图 [附言]` 零 LLM 抽卡（90% 只读 Zako Danbooru 库 `G+S+Q` + 10% 内置池）并预挂 `art` 工具组直达创作。
+- **纯 Go 原生画图、异步生图池与 KV-Cache 友好软聚焦（`internal/art/`、`internal/core/focus.go` & `internal/tools/art.go`）**：
+  - 默认注册为延迟工具组 `art`（`art_draw` / `art_gacha` / `art_asset` / `art_finish`），Layer 0 仅占 1 行摘要、Eager 工具列表与顺序 100% 恒定（追加式挂载，保住上游 Prompt KV Cache）；
+  - **完整迁移 Yuki 艺术总监体系**：首次进入 `art` 软聚焦（`load_tools(["art"])` 或首次 `/抽图`）时一次性注入完整「二次元艺术总监生图指南」+ 15 套角色立绘目录；`art_draw` 支持 `assets`/`image_paths`/`aspect_ratio`/`quality`/`background`（默认 `opaque` 铁律）/`input_fidelity`（默认 `high`）与 ≥2 张参考图自动前置 `image 1 = ... / image 2 = ...` 防串脸绑定；
+  - **异步非阻塞生图池（`art.JobPool`）**：`art_draw` 立刻返回不卡群聊，同群可并行；后台画完自动发图并投递 `art_done` 事件携成品预览给 Yuki 视觉自检（Layer 2 附 `[后台画图中]` 进度行）；
+  - **零上下文残余与省 Token 设计**：软聚焦租约（默认连续 4 轮未用自动收起，或调 `art_finish` 立刻收起）使连续 `/抽图` 与多轮改图跳过重复灌入 ~900 tokens 长指南，仅在 Layer 2 附 ~45 tokens 轻量 1 行提醒；长指南与成品预览均不写入 `state.db::events`（通过 `Event.HistorySummary` 仅落盘 1 行短记录）。
 - **浏览器自动化（`sidecars/browser_mcp/server.py`）**：轻量 stdio MCP Sidecar 零拷贝封装 Yuki v2 成熟 CDP 引擎（复用宿主机 Chrome 9222 登录态 + `127.0.0.1:8779` `/chrome/start`/`/chrome/stop` 按需自动启停 + 180s 闲置自动回收，绝不误杀机主 Chrome），暴露 `open`/`action`/`close`（支持声明式 `steps` 操作链、Top 24 + 原生无障碍树双 HUD、720p/高清 SoM 标注截图），默认懒加载为延迟组 `browser`。
 - **双模后台小女仆（`internal/core/maid.go`）**：保留会话内 `#1/#2` 编号并行、Layer 2 在跑进度提示、`stop_maid` 协程+进程组 `SIGKILL` 硬叫停（取消绝不回报）；同时支持 `subagent` 与宿主机直连 `dsh`。
 - **标准 MCP 客户端（`internal/mcp/client.go`）**：支持 stdio 与 Streamable HTTP JSON-RPC 2.0，默认以 `DeferredToolGroup` 懒加载注册，支持文本与 base64 图片多模态回传。

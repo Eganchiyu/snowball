@@ -22,6 +22,18 @@ type Asset struct {
 	UpdatedAt   string   `json:"updated_at"`
 }
 
+// Label renders a compact "key（owner）：description" string for multi-reference legends.
+func (a Asset) Label() string {
+	head := a.Key
+	if a.Owner != "" && a.Owner != a.Key {
+		head = fmt.Sprintf("%s（%s）", a.Key, a.Owner)
+	}
+	if desc := strings.TrimSpace(a.Description); desc != "" {
+		return head + "：" + desc
+	}
+	return head
+}
+
 type assetsFile struct {
 	Version int     `json:"version"`
 	Assets  []Asset `json:"assets"`

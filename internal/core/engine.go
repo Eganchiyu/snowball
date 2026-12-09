@@ -47,6 +47,10 @@ type Engine struct {
 	Tools  *ToolRegistry
 	Sender Sender
 	Maid   *MaidPool
+	Focus  *SoftFocusManager
+
+	// Optional Layer-2 status providers (e.g. background art job progress).
+	StatusProviders []func(channel string, now time.Time) string
 
 	// Optional async callback invoked with clean dialogue text when Epoch archives diaries.
 	OnJargonMine func(chatID string, dialogueLines []string)
@@ -74,6 +78,7 @@ func NewEngine(
 		LLM:    provider,
 		Tools:  NewToolRegistry(),
 		Sender: sender,
+		Focus:  NewSoftFocusManager(),
 	}
 }
 
@@ -115,8 +120,12 @@ func (e *Engine) ProcessTurn(ctx context.Context, batch []Event) (TurnReport, er
 		if !ev.Actor.IsMaster {
 			allMaster = false
 		}
-		if strings.TrimSpace(ev.Content) != "" {
-			queryParts = append(queryParts, strings.TrimSpace(ev.Content))
+		qPart := strings.TrimSpace(ev.Content)
+		if strings.TrimSpace(ev.HistorySummary) != "" {
+			qPart = strings.TrimSpace(ev.HistorySummary)
+		}
+		if qPart != "" {
+			queryParts = append(queryParts, qPart)
 		}
 		if ev.Actor.Name != "" && !seenSpeaker[ev.Actor.Name] {
 			seenSpeaker[ev.Actor.Name] = true
@@ -152,7 +161,13 @@ func (e *Engine) ProcessTurn(ctx context.Context, batch []Event) (TurnReport, er
 	}
 
 	// Persist clean incoming user events immediately so history is lossless even if LLM fails.
+	// Use compact HistorySummary when provided so verbose one-shot guides (e.g. /抽图 director prompt)
+	// or system completion notes NEVER pollute Layer-1 history or bloat future turns.
 	for _, ev := range batch {
+		persistContent := ev.Content
+		if strings.TrimSpace(ev.HistorySummary) != "" {
+			persistContent = strings.TrimSpace(ev.HistorySummary)
+		}
 		mediaJSON := "[]"
 		if len(ev.Media) > 0 {
 			if raw, merr := json.Marshal(ev.Media); merr == nil {
@@ -167,7 +182,7 @@ func (e *Engine) ProcessTurn(ctx context.Context, batch []Event) (TurnReport, er
 			ActorID:   ev.Actor.ID,
 			ActorName: ev.Actor.Name,
 			Kind:      ev.Kind,
-			Content:   ev.Content,
+			Content:   persistContent,
 			MediaJSON: mediaJSON,
 			Timestamp: ev.Timestamp,
 		})
@@ -184,6 +199,12 @@ func (e *Engine) ProcessTurn(ctx context.Context, batch []Event) (TurnReport, er
 		IsMaster:      allMaster,
 		LoadedGroups:  make(map[string]bool),
 		AllowOutbound: true,
+	}
+	// Restore active channel soft-focus group (appended after static eager tools to protect KV prefix).
+	if e.Focus != nil {
+		if activeGroup := e.Focus.ActiveGroup(channel); activeGroup != "" {
+			tc.LoadedGroups[activeGroup] = true
+		}
 	}
 	for _, ev := range batch {
 		if len(ev.PreloadGroups) > 0 {
@@ -335,6 +356,25 @@ func (e *Engine) ProcessTurn(ctx context.Context, batch []Event) (TurnReport, er
 	report.SentMemes = tc.SentMemes
 	report.SentImages = tc.SentImages
 	report.SentFiles = tc.SentFiles
+
+	// Advance soft-focus idle counter (keeps sticky art/browser focus across consecutive turns
+	// and auto-releases after MaxIdle turns without domain tool usage).
+	if e.Focus != nil {
+		if activeGroup := e.Focus.ActiveGroup(channel); activeGroup != "" {
+			usedFocused := false
+			for _, tn := range report.CalledTools {
+				if e.Tools.GroupOfTool(tn) == activeGroup || tn == "load_tools" {
+					usedFocused = true
+					break
+				}
+			}
+			// Do not penalize idle count on art completion callback turns.
+			if primary.Kind == "art_done" {
+				usedFocused = true
+			}
+			e.Focus.AfterTurn(channel, usedFocused)
+		}
+	}
 
 	// Check Epoch diary archival watermark.
 	if archived, aerr := e.ArchiveChannelDiaries(ctx, channel, false); aerr == nil && archived > 0 {

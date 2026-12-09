@@ -52,6 +52,7 @@ type DeferredGroupSummary struct {
 type deferredGroup struct {
 	name      string
 	summary   string
+	guideFn   func() string
 	toolOrder []string
 }
 
@@ -105,6 +106,48 @@ func (r *ToolRegistry) RegisterDeferred(group, summary string, t Tool) {
 		g.toolOrder = append(g.toolOrder, name)
 	}
 	r.tools[name] = t
+}
+
+// SetGroupGuide attaches a lazy guide generator delivered once when a deferred group is loaded.
+func (r *ToolRegistry) SetGroupGuide(group string, fn func() string) {
+	group = strings.TrimSpace(group)
+	if group == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if g := r.groups[group]; g != nil {
+		g.guideFn = fn
+	}
+}
+
+// GroupGuide returns the on-demand domain guide for a deferred group (empty if none).
+func (r *ToolRegistry) GroupGuide(group string) string {
+	r.mu.RLock()
+	g := r.groups[strings.TrimSpace(group)]
+	var fn func() string
+	if g != nil {
+		fn = g.guideFn
+	}
+	r.mu.RUnlock()
+	if fn == nil {
+		return ""
+	}
+	return strings.TrimSpace(fn())
+}
+
+// GroupOfTool returns the deferred group name owning toolName, or "" for eager/unknown tools.
+func (r *ToolRegistry) GroupOfTool(toolName string) string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for gn, g := range r.groups {
+		for _, tn := range g.toolOrder {
+			if tn == toolName {
+				return gn
+			}
+		}
+	}
+	return ""
 }
 
 // DeferredGroups lists all lazy groups in deterministic order.

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"snowball/internal/art"
 	"snowball/internal/core"
 	"snowball/internal/llm"
 	"snowball/internal/memory"
@@ -37,6 +38,11 @@ type QQActionExecutor interface {
 
 // RegisterBuiltin installs Snowball's eager core tools onto the engine.
 func RegisterBuiltin(e *core.Engine) {
+	RegisterBuiltinWithArtPool(e, nil)
+}
+
+// RegisterBuiltinWithArtPool installs core tools and optionally wires an async art.JobPool.
+func RegisterBuiltinWithArtPool(e *core.Engine, artPool *art.JobPool) {
 	e.Tools.Register(&sendMessageTool{})
 	e.Tools.Register(&sendMasterPrivateTool{})
 	e.Tools.Register(&searchDiaryTool{})
@@ -54,7 +60,7 @@ func RegisterBuiltin(e *core.Engine) {
 	if strings.TrimSpace(e.Config.CameraBridgeURL) != "" {
 		e.Tools.RegisterDeferred("vision", "瞄一眼哥哥宿舍桌面外置摄像头与电脑当前画面（仅自己看，严禁发群原图）", &captureFrameTool{})
 	}
-	RegisterArtTools(e)
+	RegisterArtTools(e, artPool)
 	if len(e.Tools.DeferredGroups()) > 0 || len(e.Config.MCP) > 0 {
 		e.Tools.Register(&loadToolsTool{})
 	}
@@ -794,10 +800,26 @@ func (*loadToolsTool) Execute(_ context.Context, tc *core.TurnContext, rawArgs j
 		return core.ToolResult{Output: "参数解析失败: " + err.Error(), IsError: true}
 	}
 	matched, unknown := tc.Engine.Tools.ResolveGroups(args.Groups)
+	var guides []string
 	for _, g := range matched {
 		tc.LoadedGroups[g] = true
+		guide := tc.Engine.Tools.GroupGuide(g)
+		if g == "art" || g == "browser" {
+			fresh := true
+			if tc.Engine.Focus != nil {
+				fresh = tc.Engine.Focus.Enter(tc.Channel, g, 4)
+			}
+			if fresh && guide != "" {
+				guides = append(guides, guide)
+			}
+		} else if guide != "" {
+			guides = append(guides, guide)
+		}
 	}
-	return core.ToolResult{
-		Output: fmt.Sprintf("已挂载工具组: %v；未识别: %v", matched, unknown),
+	var out strings.Builder
+	out.WriteString(fmt.Sprintf("已挂载工具组: %v；未识别: %v", matched, unknown))
+	if len(guides) > 0 {
+		out.WriteString("\n\n" + strings.Join(guides, "\n\n"))
 	}
+	return core.ToolResult{Output: out.String()}
 }

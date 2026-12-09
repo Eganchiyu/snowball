@@ -130,6 +130,19 @@ func (e *Engine) BuildEpochMessages(
 			tail.WriteString("\n\n" + activeMaid)
 		}
 	}
+	for _, fn := range e.StatusProviders {
+		if fn == nil {
+			continue
+		}
+		if s := strings.TrimSpace(fn(channel, now)); s != "" {
+			tail.WriteString("\n\n" + s)
+		}
+	}
+	if e.Focus != nil {
+		if hint := e.Focus.CompactHint(channel); hint != "" {
+			tail.WriteString("\n\n" + hint)
+		}
+	}
 
 	tail.WriteString("\n\n【本轮新消息】")
 	var imagePaths []string

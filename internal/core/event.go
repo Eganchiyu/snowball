@@ -32,6 +32,7 @@ type Event struct {
 	Actor            Actor
 	Kind             string // "message" | "poke" | "wake_due" | "job_done" | "consolidate"
 	Content          string
+	HistorySummary   string // optional compact 1-line text persisted into Layer-1 events instead of verbose Content (prevents long guide/system prompt residue)
 	Media            []MediaAttachment
 	PlatformMsgID    string
 	ReplyToSummary   string

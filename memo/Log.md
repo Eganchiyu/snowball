@@ -37,4 +37,7 @@
   - 实现 [internal/art/](file:///home/asumi/snowball/internal/art/generator.go)（OpenAI Images `/images/generations` + multipart `/images/edits` 最多 4 张参考图与 400 降级链、角色别名参考解析、90/10 抽卡器）与延迟工具组 `art`（`generate_image`/`art_gacha`/`art_asset`），并在 NapCat 接入零 LLM `/抽图 [附言]` 直达创作。
 - **阶段三：浏览器自动化 MCP Sidecar（2026-12-09）**：
   - 新增 [sidecars/browser_mcp/server.py](file:///home/asumi/snowball/sidecars/browser_mcp/server.py)（stdio JSON-RPC 2.0，stdout 隔离防污染），零拷贝复用 Yuki v2 `browser_driver.py` + `browser_tree.py` + `tools_browser.py`（宿主机 Chrome 9222 登录态 + `8779` 按需自动启停 + 180s 闲置回收、声明式 `steps` 操作链、双模 HUD + 720p/高清 SoM 截图双通道返回），以延迟工具组 `browser` 挂载至 Snowball。
-- **当前状态**：三阶段代码全部编译验证、提交并热重启上线；Snowball Go（`diaries=7122`、`stickers=66`、原生视觉 + `art` 画图 + `browser` MCP）+ ONNX Sidecar 稳定在线。
+- **画图系统完整迁移 + KV-Cache 友好软聚焦升级（2026-12-09）**：
+  - 完整迁入 Yuki 原版艺术总监长指南（四段式导演指令、精确计数、默认 `background="opaque"` 铁律、`input_fidelity`、`BuildReferenceLegend` 多参考图防串脸绑定）与异步非阻塞生图池 [internal/art/jobs.go](file:///home/asumi/snowball/internal/art/jobs.go)（`art_draw` 立刻返回、同群并行、画完自动发图 + 回调 `art_done` 携成品预览自检、Layer 2 `[后台画图中]` 进度条）。
+  - 新增轻量跨轮软聚焦 [internal/core/focus.go](file:///home/asumi/snowball/internal/core/focus.go)（`SoftFocusManager`）与 `Event.HistorySummary`：Layer 0 静态前缀与 Eager 工具序列 100% 恒定保 KV Cache；长指南仅在首次进入 `art`/`browser` 时一次性投喂，连续 `/抽图` 或多轮改图免重复灌入 900 tokens 指南（仅附 ~45 tokens 一行提示），且绝不写入 Layer 1 `state.db::events`；调 `art_finish` 或连续 4 轮闲置自动退场；`llm.max_tool_steps` 放宽至 `15`。
+- **当前状态**：三阶段 + 完整画图软聚焦升级已全部编译验证、提交并热重启上线；Snowball Go（`diaries=7122`、`stickers=66`、原生视觉 + 异步 `art` 画图软聚焦 + `browser` MCP）+ ONNX Sidecar 稳定在线。

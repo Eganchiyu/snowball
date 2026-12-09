@@ -25,7 +25,7 @@ llm:
   circuit_recovery_seconds: 120
   temperature: 0.7
   max_tokens: 1024
-  max_tool_steps: 12
+  max_tool_steps: 15
 
 memory:
   # 本地零 PyTorch ONNX Sidecar；未启动时自动优雅降级为纯 FTS5
