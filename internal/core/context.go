@@ -45,6 +45,9 @@ func (e *Engine) BuildStaticSystemPrompt(channel string) string {
 	var env strings.Builder
 	env.WriteString("# 运行约定\n")
 	env.WriteString("- 对外说话请优先调用 `send_message`（可拆多气泡，可按情绪附带 `meme`）；内心盘算可写在 `<thought>...</thought>` 中不会发出。\n")
+	if emos := e.Store.StickerEmotions(); len(emos) > 0 {
+		env.WriteString("- 可用表情包情绪（情绪到位时偶尔在 `send_message` 的 `meme` 参数填一个情绪词或简短画面描述，不要每条都发）：" + strings.Join(emos, "、") + "\n")
+	}
 	env.WriteString("- 觉得群里闲聊不需要接话时，不要调 `send_message`，直接只输出 `[SILENT]` 即静默旁听。\n")
 	if e.Maid != nil {
 		env.WriteString("- 遇到耗时重活（写代码、查资料、多步操作）可先随口应一声，再调 `delegate_to_maid` 派后台小女仆并行去做（自动编号 #1 #2，完成后自动汇报，随时可用 `stop_maid` 叫停），不阻塞当前聊天。\n")

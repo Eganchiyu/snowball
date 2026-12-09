@@ -81,6 +81,10 @@ type Store struct {
 	vecMu sync.RWMutex
 	vecs  []vecRow
 	byID  map[string]int
+
+	stickerMu      sync.RWMutex
+	stickers       []Sticker
+	recentStickers []string
 }
 
 // OpenStore opens seedDir/state.db, initializes schema if needed, and loads diary vectors into RAM.
@@ -106,6 +110,10 @@ func OpenStore(seedDir string, embedder Embedder) (*Store, error) {
 		byID:     make(map[string]int),
 	}
 	if err := st.loadVectors(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := st.loadStickers(); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -213,6 +221,16 @@ CREATE TABLE IF NOT EXISTS sticker_cache (
 	cache_key  TEXT PRIMARY KEY,
 	caption    TEXT NOT NULL,
 	updated_at REAL NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS stickers (
+	id          TEXT PRIMARY KEY,
+	filename    TEXT NOT NULL,
+	emotion     TEXT NOT NULL DEFAULT '',
+	description TEXT NOT NULL DEFAULT '',
+	tags_json   TEXT NOT NULL DEFAULT '[]',
+	vec_dim     INTEGER NOT NULL DEFAULT 0,
+	vec_blob    BLOB NOT NULL DEFAULT X''
 );
 
 CREATE TABLE IF NOT EXISTS kv (

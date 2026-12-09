@@ -369,6 +369,7 @@ func runDaemon(args []string) {
 		"seed", seed.Dir,
 		"diaries", diaries,
 		"vectors", vecs,
+		"stickers", st.StickerCount(),
 		"provider", llmClient.ActiveSummary(),
 		"napcat", cfg.NapCat.Enabled,
 	)

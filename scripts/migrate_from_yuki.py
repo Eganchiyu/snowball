@@ -182,6 +182,16 @@ CREATE TABLE IF NOT EXISTS sticker_cache (
     updated_at REAL NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS stickers (
+    id          TEXT PRIMARY KEY,
+    filename    TEXT NOT NULL,
+    emotion     TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    tags_json   TEXT NOT NULL DEFAULT '[]',
+    vec_dim     INTEGER NOT NULL DEFAULT 0,
+    vec_blob    BLOB NOT NULL DEFAULT X''
+);
+
 CREATE TABLE IF NOT EXISTS kv (
     k TEXT PRIMARY KEY,
     v TEXT NOT NULL
@@ -310,6 +320,65 @@ def migrate_sticker_cache(src: Path, conn: sqlite3.Connection) -> int:
     return len(rows)
 
 
+def migrate_stickers(src: Path, dst: Path, conn: sqlite3.Connection) -> int:
+    import shutil
+
+    client = chromadb.PersistentClient(path=str(src / "yuki_memory"))
+    try:
+        col = client.get_collection("stickers")
+    except Exception:
+        print("[Migrate] ChromaDB 中无 stickers 集合，跳过")
+        return 0
+
+    data = col.get(include=["documents", "metadatas", "embeddings"])
+    ids = data["ids"]
+    docs = data["documents"]
+    metas = data["metadatas"]
+    embs = data["embeddings"]
+
+    sticker_dst = dst / "assets" / "stickers"
+    sticker_dst.mkdir(parents=True, exist_ok=True)
+    src_dirs = [src / "data" / "stickers", src / "data" / "stickers_raw"]
+
+    rows = []
+    for i, sid in enumerate(ids):
+        meta = metas[i] or {}
+        ref = str(meta.get("image_ref", "") or "")
+        # 兼容历史 Windows 反斜杠路径，提取纯文件名
+        fname = ref.replace("\\", "/").rsplit("/", 1)[-1].strip()
+        if not fname:
+            continue
+        found = None
+        for d in src_dirs:
+            cand = d / fname
+            if cand.exists():
+                found = cand
+                break
+        if found is None:
+            continue
+        target = sticker_dst / fname
+        if not target.exists():
+            shutil.copy2(found, target)
+
+        emb = embs[i] if embs is not None else None
+        vec_blob, vec_dim = normalize_vec_bytes(emb)
+        emotion = str(meta.get("emotion", "") or "").strip()
+        desc = str(meta.get("description", "") or docs[i] or "").strip()
+        tags = str(meta.get("tags", "[]") or "[]")
+        rows.append((sid, fname, emotion, desc, tags, vec_dim, vec_blob))
+
+    conn.executemany(
+        """
+        INSERT OR REPLACE INTO stickers
+        (id, filename, emotion, description, tags_json, vec_dim, vec_blob)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        rows,
+    )
+    conn.commit()
+    return len(rows)
+
+
 def write_if_missing(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     if not path.exists():
@@ -405,6 +474,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--src", default="/home/asumi/Yuki")
     parser.add_argument("--dst", default="/home/asumi/snowball/seed")
+    parser.add_argument("--stickers-only", action="store_true", help="仅增量迁移表情包库，不覆盖日记/群开关")
     args = parser.parse_args()
 
     src = Path(args.src)
@@ -414,9 +484,14 @@ def main() -> None:
 
     conn = init_state_db(dst / "state.db")
     try:
+        if args.stickers_only:
+            st_n = migrate_stickers(src, dst, conn)
+            print(f"[Done] 表情包增量迁移完成 -> {dst}/assets/stickers | stickers={st_n}")
+            return
         diaries_n, vec_n = migrate_diaries(src, conn)
         jargons_n = migrate_jargons(src, conn)
-        stickers_n = migrate_sticker_cache(src, conn)
+        stickers_cache_n = migrate_sticker_cache(src, conn)
+        stickers_n = migrate_stickers(src, dst, conn)
         migrate_markdown_files(src, dst, conn)
     finally:
         conn.close()
@@ -424,8 +499,9 @@ def main() -> None:
     print(
         f"[Done] 迁移完成 -> {dst}\n"
         f"  - diaries: {diaries_n} 条（含 768d 向量: {vec_n} 条）\n"
+        f"  - stickers: {stickers_n} 张（含情绪与 768d 向量）\n"
         f"  - jargons: {jargons_n} 条（已跳过 style_habits）\n"
-        f"  - sticker_cache: {stickers_n} 条\n"
+        f"  - sticker_cache: {stickers_cache_n} 条\n"
         f"  - Markdown: SOUL.md / NOTEBOOK.md / memory/groups/*.md / memory/people/master.md / ongoing.md"
     )
 

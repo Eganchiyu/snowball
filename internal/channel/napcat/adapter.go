@@ -2,6 +2,7 @@ package napcat
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -335,12 +336,28 @@ func (a *Adapter) Send(ctx context.Context, msg core.OutboundMessage) error {
 		}
 	}
 	if meme := strings.TrimSpace(msg.Meme); meme != "" {
-		if path := a.pickStickerFile(meme); path != "" {
-			segs := []map[string]any{{"type": "image", "data": map[string]any{"file": "file://" + path}}}
-			_ = a.sendSegments(ctx, msg.Channel, segs)
+		replyCtx := strings.Join(msg.Bubbles, " ")
+		if absPath, st, ok := a.runtime.Engine.Store.PickSticker(ctx, a.runtime.Engine.Seed.Dir, meme, replyCtx); ok {
+			if err := a.sendImageFile(ctx, msg.Channel, absPath); err != nil {
+				a.logger.Error("[MEME] send failed", "ch", msg.Channel, "meme", meme, "file", st.Filename, "err", err)
+			} else {
+				a.logger.Info("[MEME] sent", "ch", msg.Channel, "query", meme, "emotion", st.Emotion, "file", st.Filename)
+			}
+		} else if path := a.pickStickerFile(meme); path != "" {
+			_ = a.sendImageFile(ctx, msg.Channel, path)
 		}
 	}
 	return nil
+}
+
+func (a *Adapter) sendImageFile(ctx context.Context, channel, absPath string) error {
+	raw, err := os.ReadFile(absPath)
+	if err != nil {
+		return err
+	}
+	b64 := "base64://" + base64.StdEncoding.EncodeToString(raw)
+	segs := []map[string]any{{"type": "image", "data": map[string]any{"file": b64}}}
+	return a.sendSegments(ctx, channel, segs)
 }
 
 // SendText is a convenience helper for direct command replies.
