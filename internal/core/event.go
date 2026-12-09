@@ -13,11 +13,13 @@ type Actor struct {
 	IsBot    bool
 }
 
-// MediaAttachment represents a local image/sticker/file attached to an Event.
+// MediaAttachment represents a local image/sticker/file/video/record attached to an Event.
 type MediaAttachment struct {
-	Kind     string `json:"kind"` // "image" | "sticker" | "file"
+	Kind     string `json:"kind"` // "image" | "sticker" | "file" | "video" | "record"
 	Path     string `json:"path"`
 	Name     string `json:"name,omitempty"`
+	FileID   string `json:"file_id,omitempty"`
+	Size     int64  `json:"size,omitempty"`
 	Caption  string `json:"caption,omitempty"`
 	MimeType string `json:"mime_type,omitempty"`
 }
@@ -35,6 +37,7 @@ type Event struct {
 	ReplyToSummary   string
 	AddressedToSelf  bool
 	AddressedToOther bool
+	PreloadGroups    []string // optional deferred tool groups pre-activated for this turn (e.g. /抽图 -> ["art"])
 	Timestamp        time.Time
 }
 
@@ -42,8 +45,11 @@ type Event struct {
 type OutboundMessage struct {
 	Channel string
 	Bubbles []string
-	Meme    string // optional sticker emotion name
-	ReplyTo string
+	Meme    string   // optional sticker emotion name
+	Images  []string // optional local image paths or URLs sent as normal QQ photos
+	Files   []string // optional local file paths uploaded via upload_group_file / upload_private_file
+	ReplyTo string   // optional QQ message_id to quote-reply
+	AtIDs   []string // optional QQ user_ids or nicknames to @mention on first bubble
 }
 
 // Sender delivers explicit outbound messages to a concrete transport (CLI, NapCat, etc.).

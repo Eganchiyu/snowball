@@ -25,6 +25,8 @@ type TurnReport struct {
 	Thought        string
 	SentBubbles    []string
 	SentMemes      []string
+	SentImages     []string
+	SentFiles      []string
 	CalledTools    []string
 	RecalledCount  int
 	TopRecallScore float64
@@ -183,6 +185,14 @@ func (e *Engine) ProcessTurn(ctx context.Context, batch []Event) (TurnReport, er
 		LoadedGroups:  make(map[string]bool),
 		AllowOutbound: true,
 	}
+	for _, ev := range batch {
+		if len(ev.PreloadGroups) > 0 {
+			matched, _ := e.Tools.ResolveGroups(ev.PreloadGroups)
+			for _, g := range matched {
+				tc.LoadedGroups[g] = true
+			}
+		}
+	}
 
 	report := TurnReport{
 		Channel:        channel,
@@ -302,6 +312,12 @@ func (e *Engine) ProcessTurn(ctx context.Context, batch []Event) (TurnReport, er
 	if len(tc.SentBubbles) > 0 {
 		persistParts = append(persistParts, strings.Join(tc.SentBubbles, " "))
 	}
+	if len(tc.SentImages) > 0 {
+		persistParts = append(persistParts, fmt.Sprintf("[发送了 %d 张图片]", len(tc.SentImages)))
+	}
+	if len(tc.SentFiles) > 0 {
+		persistParts = append(persistParts, fmt.Sprintf("[发送了 %d 个文件]", len(tc.SentFiles)))
+	}
 	if len(persistParts) > 0 {
 		_, _ = e.Store.AppendEvent(memory.HistoryEvent{
 			ID:        fmt.Sprintf("asst-%d", time.Now().UnixNano()),
@@ -317,6 +333,8 @@ func (e *Engine) ProcessTurn(ctx context.Context, batch []Event) (TurnReport, er
 
 	report.SentBubbles = tc.SentBubbles
 	report.SentMemes = tc.SentMemes
+	report.SentImages = tc.SentImages
+	report.SentFiles = tc.SentFiles
 
 	// Check Epoch diary archival watermark.
 	if archived, aerr := e.ArchiveChannelDiaries(ctx, channel, false); aerr == nil && archived > 0 {

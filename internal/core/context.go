@@ -44,14 +44,15 @@ func (e *Engine) BuildStaticSystemPrompt(channel string) string {
 
 	var env strings.Builder
 	env.WriteString("# 运行约定\n")
-	env.WriteString("- 对外说话请优先调用 `send_message`（可拆多气泡，可按情绪附带 `meme`）；内心盘算可写在 `<thought>...</thought>` 中不会发出。\n")
+	env.WriteString("- 对外说话请优先调用 `send_message`（支持 `bubbles`/`text` 多气泡、`meme` 表情包、`images` 发本地图、`files` 发文件、`reply_to` 引用指定消息、`at` 艾特群友）；内心盘算可写在 `<thought>...</thought>` 中不会发出。\n")
 	if emos := e.Store.StickerEmotions(); len(emos) > 0 {
 		env.WriteString("- 可用表情包情绪（情绪到位时偶尔在 `send_message` 的 `meme` 参数填情绪词，或在文本里写 `[MEME:情绪]`，单次最多 1-2 个，不要每条都发）：" + strings.Join(emos, "、") + "\n")
 	}
-	env.WriteString("- 觉得群里闲聊不需要接话时，不要调 `send_message`，直接只输出 `[SILENT]` 即静默旁听。\n")
+	env.WriteString("- 群里若是别人之间闲聊、不需要你插话，不要调 `send_message`，直接只输出 `[SILENT]` 静默旁听；但只要有人直接 `@` 你、叫你名字、回复你或私聊你，就请自然回应，不要误输出 `[SILENT]`。\n")
 	if e.Maid != nil {
 		env.WriteString("- 遇到耗时重活（写代码、查资料、多步操作）可先随口应一声，再调 `delegate_to_maid` 派后台小女仆并行去做（自动编号 #1 #2，完成后自动汇报，随时可用 `stop_maid` 叫停），不阻塞当前聊天。\n")
 	}
+	env.WriteString("- 需要查群成员、群文件、群历史或给好友点赞可用 `qq_action`；想在群聊中悄悄汇报给哥哥大人可用 `send_master_private`。\n")
 	env.WriteString("- 如需回忆更早的往事，可调用 `search_diary`；只有真正珍贵且值得长期记住的新约定/心愿，才用 `memory_write` 更新 `NOTEBOOK.md` 或档案。")
 	if groups := e.Tools.DeferredGroups(); len(groups) > 0 {
 		env.WriteString("\n- 按需扩展工具包（需要时先调 `load_tools(groups=[...])` 挂载）：")
@@ -152,6 +153,8 @@ func (e *Engine) BuildEpochMessages(
 				}
 				if m.Caption != "" {
 					line += fmt.Sprintf(" [图片:%s]", m.Caption)
+				} else if m.Path != "" {
+					line += " [图片]"
 				}
 			case "sticker":
 				if m.Caption != "" {
@@ -160,10 +163,32 @@ func (e *Engine) BuildEpochMessages(
 					line += " [表情包]"
 				}
 			case "file":
-				line += fmt.Sprintf(" [文件:%s]", m.Name)
+				meta := m.Name
+				if meta == "" {
+					meta = "未命名文件"
+				}
+				if m.Size > 0 {
+					meta += fmt.Sprintf(" (%s)", formatByteSize(m.Size))
+				}
+				if m.FileID != "" {
+					meta += " file_id=" + m.FileID
+				}
+				line += fmt.Sprintf(" [文件:%s]", meta)
+			case "video":
+				if m.Name != "" {
+					line += fmt.Sprintf(" [视频:%s]", m.Name)
+				} else {
+					line += " [视频]"
+				}
+			case "record":
+				line += " [语音消息]"
 			}
 		}
-		tail.WriteString(fmt.Sprintf("\n%s: %s", who, strings.TrimSpace(line)))
+		prefix := who
+		if ev.PlatformMsgID != "" {
+			prefix = fmt.Sprintf("[#%s] %s", ev.PlatformMsgID, who)
+		}
+		tail.WriteString(fmt.Sprintf("\n%s: %s", prefix, strings.TrimSpace(line)))
 	}
 
 	if len(imagePaths) > 0 {
@@ -229,4 +254,15 @@ func extractGroupID(channel string) (string, bool) {
 		return strings.TrimPrefix(channel, "qq:group:"), true
 	}
 	return "", false
+}
+
+func formatByteSize(n int64) string {
+	switch {
+	case n >= 1024*1024:
+		return fmt.Sprintf("%.1fMB", float64(n)/(1024*1024))
+	case n >= 1024:
+		return fmt.Sprintf("%.1fKB", float64(n)/1024)
+	default:
+		return fmt.Sprintf("%dB", n)
+	}
 }

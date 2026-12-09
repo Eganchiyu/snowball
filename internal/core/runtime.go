@@ -271,7 +271,7 @@ func (r *Runtime) handleBatch(ctx context.Context, batch []Event) {
 				partnerIDs = append(partnerIDs, ev.Actor.ID)
 			}
 		}
-		if len(rep.SentBubbles) > 0 || len(rep.SentMemes) > 0 {
+		if len(rep.SentBubbles) > 0 || len(rep.SentMemes) > 0 || len(rep.SentImages) > 0 || len(rep.SentFiles) > 0 {
 			r.Guard.MarkSpoke(primary.Channel, eval, anyAddressed, partnerIDs, time.Now())
 		} else {
 			r.Guard.MarkSilent(primary.Channel, time.Now())
@@ -283,6 +283,12 @@ func (r *Runtime) handleBatch(ctx context.Context, batch []Event) {
 		hitRate = float64(rep.CachedTokens) * 100.0 / float64(rep.PromptTokens)
 	}
 	sentPreview := truncateRunes(strings.Join(rep.SentBubbles, " | "), 80)
+	if sentPreview == "" && len(rep.SentImages) > 0 {
+		sentPreview = fmt.Sprintf("[image×%d]", len(rep.SentImages))
+	}
+	if sentPreview == "" && len(rep.SentFiles) > 0 {
+		sentPreview = fmt.Sprintf("[file×%d]", len(rep.SentFiles))
+	}
 	if sentPreview == "" && len(rep.SentMemes) > 0 {
 		sentPreview = "[meme:" + strings.Join(rep.SentMemes, ",") + "]"
 	}

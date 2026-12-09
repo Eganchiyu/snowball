@@ -102,6 +102,18 @@ func (c *Client) ResetRouteState() {
 	c.mu.Unlock()
 }
 
+// HasVisionProvider reports whether any configured provider supports native image input.
+func (c *Client) HasVisionProvider() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, p := range c.providers {
+		if p.NativeVision && p.BaseURL != "" && p.Model != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // ActiveSummary returns a compact status string for /查询.
 func (c *Client) ActiveSummary() string {
 	c.mu.Lock()
@@ -246,16 +258,32 @@ func buildWireMessages(systemPrompt string, msgs []Message, nativeVision bool) [
 		out = append(out, Message{Role: "system", Content: systemPrompt})
 	}
 	for _, m := range msgs {
-		if nativeVision {
-			out = append(out, m)
-			continue
-		}
-		// Automatically degrade multimodal image_url parts to plain text on non-vision providers.
 		parts, ok := m.Content.([]ContentPart)
 		if !ok {
 			out = append(out, m)
 			continue
 		}
+		if nativeVision {
+			inlined := make([]ContentPart, 0, len(parts))
+			for _, pt := range parts {
+				if pt.Type == "image_url" && pt.ImageURL != nil {
+					url := InlineImageURL(pt.ImageURL.URL, defaultVisionMaxDim)
+					if url != "" {
+						inlined = append(inlined, ContentPart{
+							Type:     "image_url",
+							ImageURL: &ImageURL{URL: url},
+						})
+					}
+					continue
+				}
+				inlined = append(inlined, pt)
+			}
+			cp := m
+			cp.Content = inlined
+			out = append(out, cp)
+			continue
+		}
+		// Automatically degrade multimodal image_url parts to plain text on non-vision providers.
 		var lines []string
 		for _, pt := range parts {
 			switch pt.Type {

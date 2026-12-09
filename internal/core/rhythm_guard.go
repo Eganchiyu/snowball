@@ -308,8 +308,8 @@ func (g *RhythmGuard) Evaluate(channel string, batch []Event, ragInterest float6
 		}
 	}
 
-	// Priority 3: Group sliding active window (unless everyone hit partner cap).
-	if now.Before(st.activeUntil) {
+	// Priority 3: Group sliding active window (requires sufficient energy or Master present, and no bot-only chatter).
+	if now.Before(st.activeUntil) && !botOnly && (st.energy >= g.cfg.MinActiveEnergy || isMasterPresent) {
 		allExhausted := len(batch) > 0
 		for _, ev := range batch {
 			if ev.Actor.ID == "" || st.partnerFollowUps[ev.Actor.ID] < g.cfg.MaxPartnerFollowUps {

@@ -38,6 +38,14 @@ type Adapter struct {
 	echoSeq   atomic.Uint64
 	pendingMu sync.Mutex
 	pending   map[string]chan actionResponse
+
+	mediaHTTP       *http.Client
+	workersOnce     sync.Once
+	memberMu        sync.RWMutex
+	memberCache     map[string]groupMembersSnapshot
+	captionMu       sync.Mutex
+	captionInFlight map[string]bool
+	captionCh       chan captionJob
 }
 
 type actionResponse struct {
@@ -53,16 +61,21 @@ func NewAdapter(cfg *config.Config, rt *core.Runtime, llmClient *llm.Client, log
 		logger = slog.Default()
 	}
 	return &Adapter{
-		cfg:     cfg,
-		runtime: rt,
-		llm:     llmClient,
-		logger:  logger,
-		pending: make(map[string]chan actionResponse),
+		cfg:             cfg,
+		runtime:         rt,
+		llm:             llmClient,
+		logger:          logger,
+		pending:         make(map[string]chan actionResponse),
+		mediaHTTP:       newDirectHTTPClient(20 * time.Second),
+		memberCache:     make(map[string]groupMembersSnapshot),
+		captionInFlight: make(map[string]bool),
+		captionCh:       make(chan captionJob, 32),
 	}
 }
 
 // Run maintains a persistent WebSocket connection with exponential backoff reconnect until ctx cancels.
 func (a *Adapter) Run(ctx context.Context) error {
+	a.workersOnce.Do(func() { a.runBackgroundWorkers(ctx) })
 	backoff := 2 * time.Second
 	for {
 		if ctx.Err() != nil {
@@ -178,23 +191,27 @@ func (a *Adapter) dispatchFrame(ctx context.Context, raw []byte) {
 			return
 		}
 		uid := env.UserID.String()
+		gid := env.GroupID.String()
 		ch := "qq:private:" + uid
-		if gid := env.GroupID.String(); gid != "" && gid != "0" {
+		if gid != "" && gid != "0" {
 			if !a.isAllowedGroup(gid) {
 				return
 			}
 			ch = "qq:group:" + gid
 		}
-		a.runtime.Submit(core.Event{
-			ID:              fmt.Sprintf("poke-%d", time.Now().UnixNano()),
-			Source:          "qq",
-			Channel:         ch,
-			Actor:           core.Actor{ID: uid, Name: uid, IsMaster: a.cfg.IsMasterID(uid), IsBot: a.cfg.IsKnownBotID(uid)},
-			Kind:            "poke",
-			Content:         "（戳了戳你）",
-			AddressedToSelf: true,
-			Timestamp:       time.Now().UTC(),
-		})
+		go func() {
+			name := a.ResolveUserName(ctx, gid, uid)
+			a.runtime.Submit(core.Event{
+				ID:              fmt.Sprintf("poke-%d", time.Now().UnixNano()),
+				Source:          "qq",
+				Channel:         ch,
+				Actor:           core.Actor{ID: uid, Name: name, IsMaster: a.cfg.IsMasterID(uid), IsBot: a.cfg.IsKnownBotID(uid)},
+				Kind:            "poke",
+				Content:         "（戳了戳你）",
+				AddressedToSelf: true,
+				Timestamp:       time.Now().UTC(),
+			})
+		}()
 		return
 	}
 
@@ -231,9 +248,9 @@ func (a *Adapter) dispatchFrame(ctx context.Context, raw []byte) {
 		channel = "qq:private:" + uid
 	}
 
-	// Parse message segments asynchronously if forward/reply expansion needs WS round-trips.
+	// Parse message segments asynchronously if forward/reply expansion or image download needs round-trips.
 	go func() {
-		text, media, addressedSelf, addressedOther, replySummary := a.parseSegments(ctx, env.Message, selfID, 0)
+		text, media, addressedSelf, addressedOther, replySummary := a.parseSegments(ctx, env.Message, selfID, gid, 0)
 		if text == "" && len(media) == 0 && strings.TrimSpace(env.RawMessage) != "" {
 			text = strings.TrimSpace(env.RawMessage)
 		}
@@ -299,10 +316,19 @@ func (a *Adapter) CallAction(ctx context.Context, action string, params map[stri
 		return nil, err
 	}
 
+	timeout := 15 * time.Second
+	if dl, ok := ctx.Deadline(); ok {
+		if rem := time.Until(dl); rem > timeout {
+			timeout = rem
+		}
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
-	case <-time.After(15 * time.Second):
+	case <-timer.C:
 		return nil, fmt.Errorf("napcat action %s timeout", action)
 	case resp := <-ch:
 		if resp.Retcode != 0 && resp.Status != "ok" {
@@ -374,6 +400,51 @@ func (a *Adapter) Send(ctx context.Context, msg core.OutboundMessage) error {
 			}
 		}
 		a.deliverSticker(ctx, msg.Channel, meme, replyCtx)
+		sentMemeCount++
+	}
+
+	// Send regular full-resolution QQ images (generated art, screenshots, photos).
+	sentImageCount := 0
+	for _, imgPath := range msg.Images {
+		imgPath = strings.TrimSpace(imgPath)
+		if imgPath == "" {
+			continue
+		}
+		if sentTextCount > 0 || sentMemeCount > 0 || sentImageCount > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(gap):
+			}
+		}
+		if err := a.SendImageFile(ctx, msg.Channel, imgPath); err != nil {
+			a.logger.Error("[IMAGE] send failed", "ch", msg.Channel, "path", imgPath, "err", err)
+			return err
+		}
+		a.logger.Info("[IMAGE] sent", "ch", msg.Channel, "path", filepath.Base(imgPath))
+		sentImageCount++
+	}
+
+	// Upload local files via upload_group_file / upload_private_file.
+	sentFileCount := 0
+	for _, filePath := range msg.Files {
+		filePath = strings.TrimSpace(filePath)
+		if filePath == "" {
+			continue
+		}
+		if sentTextCount > 0 || sentMemeCount > 0 || sentImageCount > 0 || sentFileCount > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(gap):
+			}
+		}
+		if err := a.UploadFile(ctx, msg.Channel, filePath, ""); err != nil {
+			a.logger.Error("[FILE] upload failed", "ch", msg.Channel, "path", filePath, "err", err)
+			return err
+		}
+		a.logger.Info("[FILE] uploaded", "ch", msg.Channel, "name", filepath.Base(filePath))
+		sentFileCount++
 	}
 	return nil
 }
@@ -386,10 +457,23 @@ func (a *Adapter) sendOneTextBubble(ctx context.Context, msg core.OutboundMessag
 		case <-time.After(gap):
 		}
 	}
-	segs := []map[string]any{{"type": "text", "data": map[string]any{"text": text}}}
-	if index == 0 && msg.ReplyTo != "" {
-		segs = append([]map[string]any{{"type": "reply", "data": map[string]any{"id": msg.ReplyTo}}}, segs...)
+	var segs []map[string]any
+	if index == 0 && strings.TrimSpace(msg.ReplyTo) != "" {
+		segs = append(segs, map[string]any{"type": "reply", "data": map[string]any{"id": strings.TrimSpace(msg.ReplyTo)}})
 	}
+	if index == 0 && len(msg.AtIDs) > 0 && strings.HasPrefix(msg.Channel, "qq:group:") {
+		for _, rawTarget := range msg.AtIDs {
+			uid, err := a.ResolveUserID(ctx, msg.Channel, rawTarget)
+			if err != nil || uid == "" {
+				continue
+			}
+			segs = append(segs,
+				map[string]any{"type": "at", "data": map[string]any{"qq": uid}},
+				map[string]any{"type": "text", "data": map[string]any{"text": " "}},
+			)
+		}
+	}
+	segs = append(segs, map[string]any{"type": "text", "data": map[string]any{"text": text}})
 	if err := a.sendSegments(ctx, msg.Channel, segs); err != nil {
 		a.logger.Error("[SEND] failed", "ch", msg.Channel, "err", err)
 		return err
@@ -577,7 +661,7 @@ type oneBotSeg struct {
 	Data map[string]any `json:"data"`
 }
 
-func (a *Adapter) parseSegments(ctx context.Context, raw json.RawMessage, selfID string, depth int) (text string, media []core.MediaAttachment, addressedSelf bool, addressedOther bool, replySummary string) {
+func (a *Adapter) parseSegments(ctx context.Context, raw json.RawMessage, selfID, gid string, depth int) (text string, media []core.MediaAttachment, addressedSelf bool, addressedOther bool, replySummary string) {
 	var segs []oneBotSeg
 	if err := json.Unmarshal(raw, &segs); err != nil {
 		return "", nil, false, false, ""
@@ -589,20 +673,33 @@ func (a *Adapter) parseSegments(ctx context.Context, raw json.RawMessage, selfID
 			if t := strVal(seg.Data["text"]); strings.TrimSpace(t) != "" {
 				parts = append(parts, t)
 			}
+		case "face":
+			parts = append(parts, QQFaceLabel(strVal(seg.Data["id"])))
 		case "at":
 			qq := strVal(seg.Data["qq"])
 			if qq == selfID {
 				addressedSelf = true
 			} else if qq != "" && qq != "all" {
 				addressedOther = true
-				parts = append(parts, "@"+qq)
+				label := qq
+				if depth == 0 && gid != "" {
+					if name := a.ResolveUserName(ctx, gid, qq); name != "" && name != qq {
+						label = name
+					}
+				}
+				parts = append(parts, "@"+label)
+			} else if qq == "all" {
+				parts = append(parts, "@全体成员")
 			}
 		case "reply":
 			if id := strVal(seg.Data["id"]); id != "" && depth == 0 {
-				replySummary, addressedSelf = a.resolveReplySummary(ctx, id, selfID, addressedSelf)
+				replySummary, addressedSelf = a.resolveReplySummary(ctx, id, selfID, gid, addressedSelf)
 			}
 		case "image":
 			subType := strVal(seg.Data["sub_type"])
+			if subType == "" {
+				subType = strVal(seg.Data["subType"])
+			}
 			url := strVal(seg.Data["url"])
 			file := strVal(seg.Data["file"])
 			summary := strVal(seg.Data["summary"])
@@ -610,32 +707,112 @@ func (a *Adapter) parseSegments(ctx context.Context, raw json.RawMessage, selfID
 			if subType == "1" || strings.Contains(summary, "动画表情") {
 				kind = "sticker"
 			}
+			localPath := url
 			caption := ""
 			if kind == "sticker" {
 				if c, ok := a.runtime.Engine.Store.GetStickerCaption(file); ok {
 					caption = c
-				} else if c, ok := a.runtime.Engine.Store.GetStickerCaption("url:" + url); ok {
-					caption = c
-				} else {
+				} else if url != "" {
+					if c, ok := a.runtime.Engine.Store.GetStickerCaption("url:" + url); ok {
+						caption = c
+					}
+				}
+				if caption == "" && depth == 0 && url != "" {
+					if dlPath, hashHex, err := a.downloadMedia(ctx, url); err == nil {
+						localPath = dlPath
+						if c, ok := a.runtime.Engine.Store.GetStickerCaption("sha256:" + hashHex); ok {
+							caption = c
+						} else {
+							a.enqueueStickerCaption(dlPath, file, "sha256:"+hashHex, "url:"+url)
+						}
+					}
+				}
+				if caption == "" {
 					caption = strings.Trim(summary, "[]")
+				}
+			} else if depth == 0 && url != "" {
+				// Download regular images locally so OpenAI-compatible vision providers get reliable data URIs.
+				if dlPath, _, err := a.downloadMedia(ctx, url); err == nil {
+					localPath = dlPath
 				}
 			}
 			media = append(media, core.MediaAttachment{
 				Kind:    kind,
-				Path:    url,
+				Path:    localPath,
 				Name:    file,
 				Caption: caption,
 			})
 		case "mface":
 			summary := strings.Trim(strVal(seg.Data["summary"]), "[]")
+			url := strVal(seg.Data["url"])
+			emojiID := strVal(seg.Data["emoji_id"])
+			caption := ""
+			if emojiID != "" {
+				if c, ok := a.runtime.Engine.Store.GetStickerCaption("mface:" + emojiID); ok {
+					caption = c
+				}
+			}
+			if caption == "" {
+				caption = summary
+			}
+			if caption == "" && depth == 0 && url != "" {
+				if dlPath, hashHex, err := a.downloadMedia(ctx, url); err == nil {
+					if c, ok := a.runtime.Engine.Store.GetStickerCaption("sha256:" + hashHex); ok {
+						caption = c
+					} else {
+						a.enqueueStickerCaption(dlPath, "mface:"+emojiID, "sha256:"+hashHex)
+					}
+				}
+			}
 			media = append(media, core.MediaAttachment{
 				Kind:    "sticker",
-				Caption: summary,
+				Path:    url,
+				Name:    emojiID,
+				Caption: caption,
 			})
+		case "file":
+			name := firstNonEmpty(strVal(seg.Data["file"]), strVal(seg.Data["name"]))
+			fileID := firstNonEmpty(strVal(seg.Data["file_id"]), strVal(seg.Data["id"]))
+			url := strVal(seg.Data["url"])
+			var size int64
+			if szStr := strVal(seg.Data["file_size"]); szStr != "" {
+				size, _ = strconv.ParseInt(szStr, 10, 64)
+			}
+			media = append(media, core.MediaAttachment{
+				Kind:   "file",
+				Path:   url,
+				Name:   name,
+				FileID: fileID,
+				Size:   size,
+			})
+		case "video":
+			name := firstNonEmpty(strVal(seg.Data["file"]), strVal(seg.Data["name"]))
+			url := strVal(seg.Data["url"])
+			media = append(media, core.MediaAttachment{
+				Kind: "video",
+				Path: url,
+				Name: name,
+			})
+		case "record":
+			name := strVal(seg.Data["file"])
+			url := strVal(seg.Data["url"])
+			media = append(media, core.MediaAttachment{
+				Kind: "record",
+				Path: url,
+				Name: name,
+			})
+		case "json":
+			if card := ParseJSONCard(strVal(seg.Data["data"])); card != "" {
+				parts = append(parts, card)
+			}
+		case "xml":
+			if card := ParseXMLCard(strVal(seg.Data["data"])); card != "" {
+				parts = append(parts, card)
+			}
 		case "forward":
 			if depth < 4 {
 				if id := strVal(seg.Data["id"]); id != "" {
-					if expanded := a.expandForward(ctx, id, selfID, depth+1); expanded != "" {
+					if expanded := a.expandForward(ctx, id, selfID, gid, depth+1); expanded != "" {
 						parts = append(parts, "[合并转发]\n"+expanded)
 					}
 				}
@@ -645,7 +822,7 @@ func (a *Adapter) parseSegments(ctx context.Context, raw json.RawMessage, selfID
 	return strings.TrimSpace(strings.Join(parts, " ")), media, addressedSelf, addressedOther, replySummary
 }
 
-func (a *Adapter) resolveReplySummary(ctx context.Context, msgID, selfID string, curAddressed bool) (string, bool) {
+func (a *Adapter) resolveReplySummary(ctx context.Context, msgID, selfID, gid string, curAddressed bool) (string, bool) {
 	idNum, err := strconv.ParseInt(msgID, 10, 64)
 	if err != nil {
 		return "", curAddressed
@@ -658,8 +835,10 @@ func (a *Adapter) resolveReplySummary(ctx context.Context, msgID, selfID string,
 		Sender struct {
 			UserID   json.Number `json:"user_id"`
 			Nickname string      `json:"nickname"`
+			Card     string      `json:"card"`
 		} `json:"sender"`
-		RawMessage string `json:"raw_message"`
+		Message    json.RawMessage `json:"message"`
+		RawMessage string          `json:"raw_message"`
 	}
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return "", curAddressed
@@ -667,14 +846,32 @@ func (a *Adapter) resolveReplySummary(ctx context.Context, msgID, selfID string,
 	if resp.Sender.UserID.String() == selfID {
 		curAddressed = true
 	}
-	body := strings.TrimSpace(resp.RawMessage)
+	body := ""
+	if len(resp.Message) > 0 {
+		t, md, _, _, _ := a.parseSegments(ctx, resp.Message, selfID, gid, 1)
+		body = t
+		for _, m := range md {
+			if m.Kind == "sticker" && m.Caption != "" {
+				body += " [表情:" + m.Caption + "]"
+			} else if m.Kind == "file" && m.Name != "" {
+				body += " [文件:" + m.Name + "]"
+			} else {
+				body += " [" + m.Kind + "]"
+			}
+		}
+	}
+	body = strings.TrimSpace(body)
+	if body == "" {
+		body = strings.TrimSpace(resp.RawMessage)
+	}
 	if rs := []rune(body); len(rs) > 60 {
 		body = string(rs[:60]) + "..."
 	}
-	return fmt.Sprintf("%s:%s", resp.Sender.Nickname, body), curAddressed
+	who := firstNonEmpty(resp.Sender.Card, resp.Sender.Nickname, resp.Sender.UserID.String())
+	return fmt.Sprintf("%s:%s", who, body), curAddressed
 }
 
-func (a *Adapter) expandForward(ctx context.Context, fwdID, selfID string, depth int) string {
+func (a *Adapter) expandForward(ctx context.Context, fwdID, selfID, gid string, depth int) string {
 	data, err := a.CallAction(ctx, "get_forward_msg", map[string]any{"id": fwdID})
 	if err != nil {
 		return ""
@@ -701,7 +898,17 @@ func (a *Adapter) expandForward(ctx context.Context, fwdID, selfID string, depth
 		if len(raw) == 0 {
 			raw = m.Content
 		}
-		t, _, _, _, _ := a.parseSegments(ctx, raw, selfID, depth)
+		t, md, _, _, _ := a.parseSegments(ctx, raw, selfID, gid, depth)
+		for _, item := range md {
+			if item.Kind == "sticker" && item.Caption != "" {
+				t += " [表情:" + item.Caption + "]"
+			} else if item.Kind == "file" && item.Name != "" {
+				t += " [文件:" + item.Name + "]"
+			} else {
+				t += " [" + item.Kind + "]"
+			}
+		}
+		t = strings.TrimSpace(t)
 		if t != "" {
 			lines = append(lines, fmt.Sprintf("  %s: %s", m.Sender.Nickname, t))
 		}

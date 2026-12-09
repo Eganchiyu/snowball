@@ -13,7 +13,7 @@ providers:
     base_url: "https://api.deepseek.com/v1"
     api_key: "${DEEPSEEK_API_KEY}"
     model: "deepseek-chat"
-    native_vision: false
+    native_vision: true
   - name: "backup"
     base_url: "https://generativelanguage.googleapis.com/v1beta/openai"
     api_key: "${GEMINI_API_KEY}"

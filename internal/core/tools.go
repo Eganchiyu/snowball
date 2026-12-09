@@ -28,6 +28,8 @@ type TurnContext struct {
 	LoadedGroups    map[string]bool
 	SentBubbles     []string
 	SentMemes       []string
+	SentImages      []string
+	SentFiles       []string
 	SentCount       int
 	AllowOutbound   bool
 	ToolFoldNotes   []string // compact 1-line tool summaries (never raw dumps)

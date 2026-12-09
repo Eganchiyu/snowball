@@ -20,9 +20,25 @@ type Poker interface {
 	Poke(ctx context.Context, channel, targetUserID string) error
 }
 
+// UserResolver optionally resolves a group nickname/card or numeric QQ ID into a concrete user_id.
+type UserResolver interface {
+	ResolveUserID(ctx context.Context, channel, target string) (string, error)
+}
+
+// MasterMessenger optionally sends a direct private message to Master's primary QQ.
+type MasterMessenger interface {
+	SendMasterPrivate(ctx context.Context, text string, images []string) error
+}
+
+// QQActionExecutor optionally executes native QQ queries/actions (members, files, history, like).
+type QQActionExecutor interface {
+	ExecuteQQAction(ctx context.Context, action string, params map[string]any) (string, error)
+}
+
 // RegisterBuiltin installs Snowball's eager core tools onto the engine.
 func RegisterBuiltin(e *core.Engine) {
 	e.Tools.Register(&sendMessageTool{})
+	e.Tools.Register(&sendMasterPrivateTool{})
 	e.Tools.Register(&searchDiaryTool{})
 	e.Tools.Register(&memoryListTool{})
 	e.Tools.Register(&memoryReadTool{})
@@ -30,6 +46,7 @@ func RegisterBuiltin(e *core.Engine) {
 	e.Tools.Register(&scheduleWakeTool{})
 	e.Tools.Register(&cancelWakeTool{})
 	e.Tools.Register(&qqPokeTool{})
+	e.Tools.Register(&qqActionTool{})
 	if e.Maid != nil {
 		e.Tools.Register(&delegateMaidTool{})
 		e.Tools.Register(&stopMaidTool{})
@@ -51,7 +68,7 @@ func (*sendMessageTool) Definition() llm.ToolDefinition {
 		Type: "function",
 		Function: llm.FunctionDefinition{
 			Name:        "send_message",
-			Description: "向当前频道发送一条或多条自然气泡消息（只有调用此工具才会真正发出去；普通正文仅作内心思考）。",
+			Description: "向当前频道发送自然气泡消息，并可附带表情包、本地图片、文件、引用回复或艾特群友（只有调用此工具才会真正发出去；普通正文仅作内心思考）。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -68,6 +85,25 @@ func (*sendMessageTool) Definition() llm.ToolDefinition {
 						"type":        "string",
 						"description": "可选：附带的情绪表情包名称（如 开心、害羞、吐槽、委屈）。",
 					},
+					"images": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "string"},
+						"description": "可选：要发送的本地图片路径列表（如画出的画作或网页截图）。",
+					},
+					"files": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "string"},
+						"description": "可选：要上传发送的本地文件路径列表。",
+					},
+					"reply_to": map[string]any{
+						"type":        "string",
+						"description": "可选：要引用回复的消息 ID（来自本轮消息前的 [#msg_id]）。",
+					},
+					"at": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "string"},
+						"description": "可选：在首条气泡开头艾特的群友 QQ 号或昵称列表。",
+					},
 				},
 			},
 		},
@@ -82,6 +118,10 @@ func (*sendMessageTool) Execute(ctx context.Context, tc *core.TurnContext, rawAr
 		Bubbles []string `json:"bubbles"`
 		Text    string   `json:"text"`
 		Meme    string   `json:"meme"`
+		Images  []string `json:"images"`
+		Files   []string `json:"files"`
+		ReplyTo string   `json:"reply_to"`
+		At      []string `json:"at"`
 	}
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
 		return core.ToolResult{Output: "参数解析失败: " + err.Error(), IsError: true}
@@ -96,14 +136,36 @@ func (*sendMessageTool) Execute(ctx context.Context, tc *core.TurnContext, rawAr
 		bubbles = append(bubbles, strings.TrimSpace(args.Text))
 	}
 	meme := strings.TrimSpace(args.Meme)
-	if len(bubbles) == 0 && meme == "" {
-		return core.ToolResult{Output: "bubbles/text 和 meme 不能同时为空。", IsError: true}
+	var images []string
+	for _, p := range args.Images {
+		if s := strings.TrimSpace(p); s != "" {
+			images = append(images, s)
+		}
+	}
+	var files []string
+	for _, p := range args.Files {
+		if s := strings.TrimSpace(p); s != "" {
+			files = append(files, s)
+		}
+	}
+	var atIDs []string
+	for _, a := range args.At {
+		if s := strings.TrimSpace(a); s != "" {
+			atIDs = append(atIDs, s)
+		}
+	}
+	if len(bubbles) == 0 && meme == "" && len(images) == 0 && len(files) == 0 {
+		return core.ToolResult{Output: "bubbles/text、meme、images、files 不能全部为空。", IsError: true}
 	}
 	if tc.Engine.Sender != nil {
 		if err := tc.Engine.Sender.Send(ctx, core.OutboundMessage{
 			Channel: tc.Channel,
 			Bubbles: bubbles,
 			Meme:    meme,
+			Images:  images,
+			Files:   files,
+			ReplyTo: strings.TrimSpace(args.ReplyTo),
+			AtIDs:   atIDs,
 		}); err != nil {
 			return core.ToolResult{Output: "发送失败: " + err.Error(), IsError: true}
 		}
@@ -112,11 +174,73 @@ func (*sendMessageTool) Execute(ctx context.Context, tc *core.TurnContext, rawAr
 	if meme != "" {
 		tc.SentMemes = append(tc.SentMemes, meme)
 	}
+	tc.SentImages = append(tc.SentImages, images...)
+	tc.SentFiles = append(tc.SentFiles, files...)
 	tc.SentCount++
+	var summary []string
+	if len(bubbles) > 0 {
+		summary = append(summary, fmt.Sprintf("%d 条气泡", len(bubbles)))
+	}
+	if meme != "" {
+		summary = append(summary, "1 个表情包")
+	}
+	if len(images) > 0 {
+		summary = append(summary, fmt.Sprintf("%d 张图片", len(images)))
+	}
+	if len(files) > 0 {
+		summary = append(summary, fmt.Sprintf("%d 个文件", len(files)))
+	}
 	return core.ToolResult{
-		Output:  fmt.Sprintf("已发送 %d 条气泡", len(bubbles)),
+		Output:  "已发送 " + strings.Join(summary, "、"),
 		EndTurn: true,
 	}
+}
+
+type sendMasterPrivateTool struct{}
+
+func (*sendMasterPrivateTool) ConcurrentSafe() bool { return false }
+
+func (*sendMasterPrivateTool) Definition() llm.ToolDefinition {
+	return llm.ToolDefinition{
+		Type: "function",
+		Function: llm.FunctionDefinition{
+			Name:        "send_master_private",
+			Description: "悄悄给主人哥哥主号发送私聊消息（可附带图片），适合在群聊中遇到私密事、异常提醒或想单独跟哥哥撒娇汇报时使用。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"text":   map[string]any{"type": "string", "description": "要私聊发给主人的内容。"},
+					"images": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：附带的本地图片路径列表。"},
+				},
+				"required": []string{"text"},
+			},
+		},
+	}
+}
+
+func (*sendMasterPrivateTool) Execute(ctx context.Context, tc *core.TurnContext, rawArgs json.RawMessage) core.ToolResult {
+	if !tc.AllowOutbound {
+		return core.ToolResult{Output: "当前为静默模式，禁止外发消息。", IsError: true}
+	}
+	mm, ok := tc.Engine.Sender.(MasterMessenger)
+	if !ok {
+		return core.ToolResult{Output: "当前通道不支持私聊通知主人。", IsError: true}
+	}
+	var args struct {
+		Text   string   `json:"text"`
+		Images []string `json:"images"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return core.ToolResult{Output: "参数解析失败: " + err.Error(), IsError: true}
+	}
+	if strings.TrimSpace(args.Text) == "" && len(args.Images) == 0 {
+		return core.ToolResult{Output: "text 和 images 不能同时为空。", IsError: true}
+	}
+	if err := mm.SendMasterPrivate(ctx, args.Text, args.Images); err != nil {
+		return core.ToolResult{Output: "私聊发送失败: " + err.Error(), IsError: true}
+	}
+	tc.ToolFoldNotes = append(tc.ToolFoldNotes, "[已悄悄私聊通知哥哥]")
+	return core.ToolResult{Output: "已私聊发送给主人哥哥～"}
 }
 
 type searchDiaryTool struct{}
@@ -362,11 +486,12 @@ func (*qqPokeTool) Definition() llm.ToolDefinition {
 		Type: "function",
 		Function: llm.FunctionDefinition{
 			Name:        "qq_poke",
-			Description: "在当前 QQ 群或私聊里戳一戳指定 QQ 号的群友或主人。",
+			Description: "在当前 QQ 群或私聊里戳一戳指定群友或主人（支持传昵称/群名片或 QQ 号；留空则戳当前发言者）。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"user_id": map[string]any{"type": "string", "description": "目标 QQ 号；留空则戳当前发言者。"},
+					"target":  map[string]any{"type": "string", "description": "目标群友昵称/群名片或 QQ 号；留空则戳当前发言者。"},
+					"user_id": map[string]any{"type": "string", "description": "可选：目标 QQ 号（兼容参数）。"},
 				},
 			},
 		},
@@ -379,21 +504,98 @@ func (*qqPokeTool) Execute(ctx context.Context, tc *core.TurnContext, rawArgs js
 		return core.ToolResult{Output: "当前通道不支持戳一戳。", IsError: true}
 	}
 	var args struct {
+		Target string `json:"target"`
 		UserID string `json:"user_id"`
 	}
 	_ = json.Unmarshal(rawArgs, &args)
-	target := strings.TrimSpace(args.UserID)
+	target := strings.TrimSpace(args.Target)
+	if target == "" {
+		target = strings.TrimSpace(args.UserID)
+	}
 	if target == "" {
 		target = tc.ActorID
 	}
 	if target == "" {
-		return core.ToolResult{Output: "缺少目标 user_id。", IsError: true}
+		return core.ToolResult{Output: "缺少目标 target 或 user_id。", IsError: true}
 	}
-	if err := poker.Poke(ctx, tc.Channel, target); err != nil {
+	resolvedID := target
+	if resolver, ok := tc.Engine.Sender.(UserResolver); ok {
+		if uid, err := resolver.ResolveUserID(ctx, tc.Channel, target); err == nil && uid != "" {
+			resolvedID = uid
+		} else if err != nil {
+			return core.ToolResult{Output: "解析戳一戳目标失败: " + err.Error(), IsError: true}
+		}
+	}
+	if err := poker.Poke(ctx, tc.Channel, resolvedID); err != nil {
 		return core.ToolResult{Output: "戳一戳失败: " + err.Error(), IsError: true}
 	}
 	tc.ToolFoldNotes = append(tc.ToolFoldNotes, fmt.Sprintf("[戳了戳 %s]", target))
 	return core.ToolResult{Output: "已戳一戳 " + target}
+}
+
+type qqActionTool struct{}
+
+func (*qqActionTool) ConcurrentSafe() bool { return true }
+
+func (*qqActionTool) Definition() llm.ToolDefinition {
+	return llm.ToolDefinition{
+		Type: "function",
+		Function: llm.FunctionDefinition{
+			Name:        "qq_action",
+			Description: "执行 QQ 原生查询与常用互动：查群成员列表/查 QQ 号、查用户信息、浏览与下载群文件、拉取群近期历史记录、给好友点赞。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"action": map[string]any{
+						"type":        "string",
+						"enum":        []string{"group_members", "user_info", "group_files", "download_group_file", "group_history", "send_like"},
+						"description": "操作类型。",
+					},
+					"group_id":  map[string]any{"type": "string", "description": "群号（群聊中留空自动填当前群）。"},
+					"user_id":   map[string]any{"type": "string", "description": "目标 QQ 号或群内昵称（user_info / send_like 需要）。"},
+					"query":     map[string]any{"type": "string", "description": "可选：group_members 昵称/QQ 筛选词。"},
+					"folder_id": map[string]any{"type": "string", "description": "可选：group_files 子目录 ID。"},
+					"file_id":   map[string]any{"type": "string", "description": "download_group_file 的文件 ID。"},
+					"busid":     map[string]any{"type": "string", "description": "可选：download_group_file 的 busid。"},
+					"file_name": map[string]any{"type": "string", "description": "可选：保存文件名。"},
+					"count":     map[string]any{"type": "integer", "description": "group_history 拉取条数（默认 15，最大 30）。"},
+					"times":     map[string]any{"type": "integer", "description": "send_like 点赞次数（1-10）。"},
+				},
+				"required": []string{"action"},
+			},
+		},
+	}
+}
+
+func (*qqActionTool) Execute(ctx context.Context, tc *core.TurnContext, rawArgs json.RawMessage) core.ToolResult {
+	exec, ok := tc.Engine.Sender.(QQActionExecutor)
+	if !ok {
+		return core.ToolResult{Output: "当前通道不支持 QQ 原生查询操作。", IsError: true}
+	}
+	var params map[string]any
+	if err := json.Unmarshal(rawArgs, &params); err != nil {
+		return core.ToolResult{Output: "参数解析失败: " + err.Error(), IsError: true}
+	}
+	action, _ := params["action"].(string)
+	if strings.TrimSpace(action) == "" {
+		return core.ToolResult{Output: "action 不能为空。", IsError: true}
+	}
+	if gid, _ := params["group_id"].(string); strings.TrimSpace(gid) == "" && strings.HasPrefix(tc.Channel, "qq:group:") {
+		params["group_id"] = strings.TrimPrefix(tc.Channel, "qq:group:")
+	}
+	// Resolve nickname -> user_id automatically for user_info / send_like if non-numeric.
+	if rawUID, _ := params["user_id"].(string); strings.TrimSpace(rawUID) != "" {
+		if resolver, ok := tc.Engine.Sender.(UserResolver); ok {
+			if uid, err := resolver.ResolveUserID(ctx, tc.Channel, rawUID); err == nil && uid != "" {
+				params["user_id"] = uid
+			}
+		}
+	}
+	out, err := exec.ExecuteQQAction(ctx, action, params)
+	if err != nil {
+		return core.ToolResult{Output: "QQ 操作失败: " + err.Error(), IsError: true}
+	}
+	return core.ToolResult{Output: out}
 }
 
 type captureFrameTool struct{}
