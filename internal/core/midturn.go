@@ -199,8 +199,8 @@ func batchAllMaster(batch []Event) bool {
 	return true
 }
 
-// CoalesceSameChannelMessages merges queued message batches of the same channel and trust tier
-// into a single catch-up turn after long multi-step turns.
+// CoalesceSameChannelMessages merges queued same-channel message batches into a single
+// natural catch-up turn instead of splitting Master and group members into back-to-back replies.
 func CoalesceSameChannelMessages(current []Event, backlog [][]Event) ([]Event, [][]Event) {
 	if len(current) == 0 || len(backlog) == 0 {
 		return current, backlog
@@ -209,10 +209,9 @@ func CoalesceSameChannelMessages(current []Event, backlog [][]Event) ([]Event, [
 	if ch == "" || ch == "internal" || current[0].Kind != "message" {
 		return current, backlog
 	}
-	curMaster := batchAllMaster(current)
 	var kept [][]Event
 	for _, next := range backlog {
-		if len(next) > 0 && next[0].Channel == ch && next[0].Kind == "message" && batchAllMaster(next) == curMaster {
+		if len(next) > 0 && next[0].Channel == ch && next[0].Kind == "message" {
 			current = append(current, next...)
 		} else {
 			kept = append(kept, next)

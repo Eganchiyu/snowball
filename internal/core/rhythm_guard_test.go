@@ -139,11 +139,12 @@ func TestSplitBatchByMasterAndCoalesce(t *testing.T) {
 	cur := []Event{{Channel: ch, Kind: "message", Content: "哥哥1", Actor: Actor{ID: "m1", IsMaster: true}}}
 	backlog := [][]Event{
 		{{Channel: ch, Kind: "message", Content: "路人", Actor: Actor{ID: "u1", IsMaster: false}}},
+		{{Channel: "qq:group:other", Kind: "message", Content: "别的群", Actor: Actor{ID: "u2", IsMaster: false}}},
 		{{Channel: ch, Kind: "message", Content: "哥哥2", Actor: Actor{ID: "m1", IsMaster: true}}},
 	}
 	merged, kept := CoalesceSameChannelMessages(cur, backlog)
-	if len(merged) != 2 || len(kept) != 1 {
-		t.Fatalf("expected only same-tier master coalesced, got merged=%d kept=%d", len(merged), len(kept))
+	if len(merged) != 3 || len(kept) != 1 {
+		t.Fatalf("expected all same-channel messages coalesced into 1 turn, got merged=%d kept=%d", len(merged), len(kept))
 	}
 }
 

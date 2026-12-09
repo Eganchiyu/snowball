@@ -107,9 +107,7 @@ func (r *Runtime) Submit(ev Event) {
 		delete(r.pending, ev.Channel)
 		evts := b.events
 		r.debMu.Unlock()
-		for _, sub := range SplitBatchByMaster(evts) {
-			r.enqueueBatch(sub)
-		}
+		r.enqueueBatch(evts)
 		return
 	}
 	ch := ev.Channel
@@ -137,9 +135,7 @@ func (r *Runtime) flushChannel(ch string) {
 	delete(r.pending, ch)
 	r.debMu.Unlock()
 	if b != nil && len(b.events) > 0 {
-		for _, sub := range SplitBatchByMaster(b.events) {
-			r.enqueueBatch(sub)
-		}
+		r.enqueueBatch(b.events)
 	}
 }
 
