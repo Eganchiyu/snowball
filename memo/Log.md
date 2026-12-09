@@ -28,4 +28,13 @@
 - **现态文档与日志复盘（2026-12-09）**：
   - 复盘线上 `logs/snowball.log` 与自动生成的 6 则全新微切片日记（`diaries=7122`，零复读、零套话、带 `title`/`people`/`mood` 与精确时段，KV Cache 稳定 `64%–83%`）。
   - 完善现态权威文档：[docs/architecture.md](file:///home/asumi/snowball/docs/architecture.md)、[docs/operations.md](file:///home/asumi/snowball/docs/operations.md) 及 [README.md](file:///home/asumi/snowball/README.md)。
-- **当前状态**：Snowball Go（`diaries=7122`, `stickers=66`）+ 本地无损 ONNX Sidecar 在线稳定运行，文档与代码现态完全对齐。
+- **阶段一：完整 QQ 对话部分功能补全（`08bb676`，2026-12-09）**：
+  - 视觉与媒体底座：新增 [internal/llm/image.go](file:///home/asumi/snowball/internal/llm/image.go) 纯 Go 本地图片等比缩放（≤1280px）+ JPEG `data:` URI 内联，开启 `deepseek-chat` 原生视觉（`native_vision: true`）；新增 [internal/channel/napcat/media.go](file:///home/asumi/snowball/internal/channel/napcat/media.go) 入站图片本地缓存（`seed/media_cache/`，7 天/500MB 自动清理）与新表情包后台异步识图入库。
+  - 入站富消息与细节：新增 [internal/channel/napcat/card.go](file:///home/asumi/snowball/internal/channel/napcat/card.go) 解析 QQ JSON/XML 分享卡片与小黄脸 `face` 映射；补齐 `file`/`video`/`record` 解析、`poke`/被 `@` 群名片缓存解析、洁净 `reply` 引用摘要与 Layer 2 `[#msg_id]`；收紧 `RhythmGuard` `active_window` 避免低精力/纯 Bot 闲聊空转 `[SILENT]`。
+  - 出站与原生 QQ 互动：升级 `send_message` 支持 `images`/`files`（`upload_group_file`/`upload_private_file`）/`reply_to`/`at`；新增 `send_master_private`、`qq_action`（群成员/用户信息/群文件浏览与下载/群历史/好友点赞）与支持昵称解析的 `qq_poke`。
+- **阶段二：纯 Go 原生画图与 `/抽图`（`2ea68fa`，2026-12-09）**：
+  - 迁移旧 Yuki 18 张角色立绘原图、15 条 `art_assets.json` 与 `art_gacha_pools.json` 至 `seed/`，只读挂载 `Yuki/data/zako`（`G+S+Q`，严禁 `E`）。
+  - 实现 [internal/art/](file:///home/asumi/snowball/internal/art/generator.go)（OpenAI Images `/images/generations` + multipart `/images/edits` 最多 4 张参考图与 400 降级链、角色别名参考解析、90/10 抽卡器）与延迟工具组 `art`（`generate_image`/`art_gacha`/`art_asset`），并在 NapCat 接入零 LLM `/抽图 [附言]` 直达创作。
+- **阶段三：浏览器自动化 MCP Sidecar（2026-12-09）**：
+  - 新增 [sidecars/browser_mcp/server.py](file:///home/asumi/snowball/sidecars/browser_mcp/server.py)（stdio JSON-RPC 2.0，stdout 隔离防污染），零拷贝复用 Yuki v2 `browser_driver.py` + `browser_tree.py` + `tools_browser.py`（宿主机 Chrome 9222 登录态 + `8779` 按需自动启停 + 180s 闲置回收、声明式 `steps` 操作链、双模 HUD + 720p/高清 SoM 截图双通道返回），以延迟工具组 `browser` 挂载至 Snowball。
+- **当前状态**：三阶段代码全部编译验证、提交并热重启上线；Snowball Go（`diaries=7122`、`stickers=66`、原生视觉 + `art` 画图 + `browser` MCP）+ ONNX Sidecar 稳定在线。

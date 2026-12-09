@@ -110,10 +110,15 @@ seed/
 
 ---
 
-## 6. 表情包、双模小女仆与 MCP 外设底座
+## 6. 表情包、视觉多模态、原生画图、浏览器与小女仆底座
 
-- **表情包（`internal/memory/stickers.go` & `internal/channel/napcat/adapter.go`）**：66 张已标注原图 + 768d 向量，结合语义点积、情绪标签与最近 4 张去重惩罚自然选图；同时兼容 `send_message(meme="...")` 与气泡内 `[MEME:xxx]`，通过 `base64://` + `sub_type: 1` 作为真正的 QQ 表情包发送。
-- **双模后台小女仆（`internal/core/maid.go`）**：保留会话内 `#1/#2` 编号并行、Layer 2 在跑进度提示、`stop_maid` 协程+进程组 `SIGKILL` 硬叫停（取消绝不回报）；同时支持 `subagent`（内置 Go 隔离 ReAct 协程，可预挂载 MCP 工具组）与 `dsh`（宿主机直连 `dsh` CLI，零文件 IPC）。
+- **完整 QQ 对话与视觉链路（`internal/channel/napcat/` & `internal/llm/image.go`）**：
+  - **入站全解析**：普通图片自动下载缓存至 `seed/media_cache/`（7 天 / 500 MB 自动清理），视觉 Provider 发送前自动等比缩放（≤1280px）+ JPEG 转 `data:` URI 内联；表情包优先命中 3,231 条 `sticker_cache`，未命中时后台单协程异步识图打标入库；完整解析 `json`/`xml` 分享卡片、`file`（含大小与 `file_id`）、`face` 小黄脸映射、`video`/`record`、`poke`/被 `@` 群名片解析与洁净 `reply` 引用摘要。
+  - **出站全能力与原生查询**：`send_message` 支持 `bubbles`/`text`/`meme`/`images`（本地原图 `base64://` 直发）/`files`（`upload_group_file`/`upload_private_file`）/`reply_to`/`at`（支持昵称解析）；内置 `send_master_private`（悄悄私聊主人并写入私聊历史）、增强 `qq_poke`（支持昵称解析）与 `qq_action`（`group_members`/`user_info`/`group_files`/`download_group_file`/`group_history`/`send_like`）。
+- **表情包发送（`internal/memory/stickers.go`）**：66 张已标注原图 + 768d 向量，结合语义点积、情绪标签与最近 4 张去重惩罚自然选图；双兼容 `send_message(meme="...")` 与 `[MEME:xxx]`，走 `base64://` + `sub_type: 1`。
+- **纯 Go 原生画图与 `/抽图`（`internal/art/` & `internal/tools/art.go`）**：默认注册为延迟工具组 `art`（`generate_image` / `art_gacha` / `art_asset`，平时 0 Schema 污染）；支持 OpenAI Images 兼容接口文生图与最多 4 张角色立绘参考图编辑（自动 400 参数降级链），直接通过角色名/别名挂载 `seed/assets/character/` 下 15 套已迁入立绘；`/抽图 [附言]` 零 LLM 抽卡（90% 只读 Zako Danbooru 库 `G+S+Q` + 10% 内置池）并预挂 `art` 工具组直达创作。
+- **浏览器自动化（`sidecars/browser_mcp/server.py`）**：轻量 stdio MCP Sidecar 零拷贝封装 Yuki v2 成熟 CDP 引擎（复用宿主机 Chrome 9222 登录态 + `127.0.0.1:8779` `/chrome/start`/`/chrome/stop` 按需自动启停 + 180s 闲置自动回收，绝不误杀机主 Chrome），暴露 `open`/`action`/`close`（支持声明式 `steps` 操作链、Top 24 + 原生无障碍树双 HUD、720p/高清 SoM 标注截图），默认懒加载为延迟组 `browser`。
+- **双模后台小女仆（`internal/core/maid.go`）**：保留会话内 `#1/#2` 编号并行、Layer 2 在跑进度提示、`stop_maid` 协程+进程组 `SIGKILL` 硬叫停（取消绝不回报）；同时支持 `subagent` 与宿主机直连 `dsh`。
 - **标准 MCP 客户端（`internal/mcp/client.go`）**：支持 stdio 与 Streamable HTTP JSON-RPC 2.0，默认以 `DeferredToolGroup` 懒加载注册，支持文本与 base64 图片多模态回传。
 
 ---

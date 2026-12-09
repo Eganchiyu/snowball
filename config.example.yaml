@@ -94,14 +94,16 @@ art:
   zako_share: 0.90
 
 # 可选外部 MCP Sidecar（默认 eager=false 延迟懒加载，平时 0 Schema 污染）
-mcp: []
-  # - name: "browser"
-  #   summary: "控制宿主机 Chrome 浏览网页与截图"
-  #   command: "/home/asumi/miniconda3/envs/yuki/bin/python"
-  #   args: ["/path/to/browser_mcp.py"]
-  # - name: "phone"
-  #   summary: "ADB 操控连接电脑的手机"
-  #   url: "http://127.0.0.1:18802/mcp"
+mcp:
+  - name: "browser"
+    summary: "操控宿主机 Chrome 浏览网页、执行多步操作链、提取页面内容与截图（复用已有登录态，用完自动关闭）"
+    command: "/home/asumi/miniconda3/envs/yuki/bin/python"
+    args: ["/home/asumi/snowball/sidecars/browser_mcp/server.py"]
+    env:
+      YUKI_REPO_DIR: "/home/asumi/Yuki"
+      BROWSER_SHOT_DIR: "/home/asumi/snowball/workspace/browser_shots"
+      BROWSER_IDLE_CLOSE_SECONDS: "180"
+    eager: false
 
 napcat:
   enabled: true
