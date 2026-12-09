@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -311,52 +312,122 @@ func (a *Adapter) CallAction(ctx context.Context, action string, params map[stri
 	}
 }
 
-// Send implements core.Sender: delivers multi-bubble text with human-like pacing and optional sticker.
+var memeTagRe = regexp.MustCompile(`\[MEME:([^\]]+)\]`)
+
+// Send implements core.Sender: delivers multi-bubble text with human-like pacing and optional stickers.
+// Supports both explicit msg.Meme and inline [MEME:xxx] tags inside bubbles (sent with sub_type=1).
 func (a *Adapter) Send(ctx context.Context, msg core.OutboundMessage) error {
 	gap := time.Duration(a.cfg.NapCat.BubbleGapMs) * time.Millisecond
-	for i, b := range msg.Bubbles {
-		text := strings.TrimSpace(b)
-		if text == "" {
+	replyCtx := strings.Join(msg.Bubbles, " ")
+	sentTextCount := 0
+	sentMemeCount := 0
+
+	for _, rawBubble := range msg.Bubbles {
+		rawBubble = strings.TrimSpace(rawBubble)
+		if rawBubble == "" {
 			continue
 		}
-		if i > 0 && gap > 0 {
+		matches := memeTagRe.FindAllStringSubmatchIndex(rawBubble, -1)
+		if len(matches) == 0 {
+			if err := a.sendOneTextBubble(ctx, msg, rawBubble, sentTextCount, gap); err != nil {
+				return err
+			}
+			sentTextCount++
+			continue
+		}
+		cursor := 0
+		for _, loc := range matches {
+			if textPart := strings.TrimSpace(rawBubble[cursor:loc[0]]); textPart != "" {
+				if err := a.sendOneTextBubble(ctx, msg, textPart, sentTextCount, gap); err != nil {
+					return err
+				}
+				sentTextCount++
+			}
+			memeQuery := strings.TrimSpace(rawBubble[loc[2]:loc[3]])
+			if memeQuery != "" && sentMemeCount < 2 {
+				if sentTextCount > 0 || sentMemeCount > 0 {
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
+					case <-time.After(gap):
+					}
+				}
+				a.deliverSticker(ctx, msg.Channel, memeQuery, replyCtx)
+				sentMemeCount++
+			}
+			cursor = loc[1]
+		}
+		if tailPart := strings.TrimSpace(rawBubble[cursor:]); tailPart != "" {
+			if err := a.sendOneTextBubble(ctx, msg, tailPart, sentTextCount, gap); err != nil {
+				return err
+			}
+			sentTextCount++
+		}
+	}
+
+	if meme := strings.TrimSpace(msg.Meme); meme != "" && sentMemeCount < 2 {
+		if sentTextCount > 0 || sentMemeCount > 0 {
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
 			case <-time.After(gap):
 			}
 		}
-		segs := []map[string]any{{"type": "text", "data": map[string]any{"text": text}}}
-		if i == 0 && msg.ReplyTo != "" {
-			segs = append([]map[string]any{{"type": "reply", "data": map[string]any{"id": msg.ReplyTo}}}, segs...)
-		}
-		if err := a.sendSegments(ctx, msg.Channel, segs); err != nil {
-			a.logger.Error("[SEND] failed", "ch", msg.Channel, "err", err)
-			return err
-		}
-	}
-	if meme := strings.TrimSpace(msg.Meme); meme != "" {
-		replyCtx := strings.Join(msg.Bubbles, " ")
-		if absPath, st, ok := a.runtime.Engine.Store.PickSticker(ctx, a.runtime.Engine.Seed.Dir, meme, replyCtx); ok {
-			if err := a.sendImageFile(ctx, msg.Channel, absPath); err != nil {
-				a.logger.Error("[MEME] send failed", "ch", msg.Channel, "meme", meme, "file", st.Filename, "err", err)
-			} else {
-				a.logger.Info("[MEME] sent", "ch", msg.Channel, "query", meme, "emotion", st.Emotion, "file", st.Filename)
-			}
-		} else if path := a.pickStickerFile(meme); path != "" {
-			_ = a.sendImageFile(ctx, msg.Channel, path)
-		}
+		a.deliverSticker(ctx, msg.Channel, meme, replyCtx)
 	}
 	return nil
 }
 
-func (a *Adapter) sendImageFile(ctx context.Context, channel, absPath string) error {
+func (a *Adapter) sendOneTextBubble(ctx context.Context, msg core.OutboundMessage, text string, index int, gap time.Duration) error {
+	if index > 0 && gap > 0 {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(gap):
+		}
+	}
+	segs := []map[string]any{{"type": "text", "data": map[string]any{"text": text}}}
+	if index == 0 && msg.ReplyTo != "" {
+		segs = append([]map[string]any{{"type": "reply", "data": map[string]any{"id": msg.ReplyTo}}}, segs...)
+	}
+	if err := a.sendSegments(ctx, msg.Channel, segs); err != nil {
+		a.logger.Error("[SEND] failed", "ch", msg.Channel, "err", err)
+		return err
+	}
+	return nil
+}
+
+func (a *Adapter) deliverSticker(ctx context.Context, channel, memeQuery, replyCtx string) {
+	if absPath, st, ok := a.runtime.Engine.Store.PickSticker(ctx, a.runtime.Engine.Seed.Dir, memeQuery, replyCtx); ok {
+		if err := a.sendStickerFile(ctx, channel, absPath); err != nil {
+			a.logger.Error("[MEME] send failed", "ch", channel, "meme", memeQuery, "file", st.Filename, "err", err)
+		} else {
+			a.logger.Info("[MEME] sent", "ch", channel, "query", memeQuery, "emotion", st.Emotion, "file", st.Filename)
+		}
+		return
+	}
+	if path := a.pickStickerFile(memeQuery); path != "" {
+		_ = a.sendStickerFile(ctx, channel, path)
+	}
+}
+
+func (a *Adapter) sendStickerFile(ctx context.Context, channel, absPath string) error {
 	raw, err := os.ReadFile(absPath)
 	if err != nil {
 		return err
 	}
 	b64 := "base64://" + base64.StdEncoding.EncodeToString(raw)
-	segs := []map[string]any{{"type": "image", "data": map[string]any{"file": b64}}}
+	// sub_type=1 / subType=1 tells NapCat/QQ to render the image as a sticker instead of a regular photo.
+	segs := []map[string]any{
+		{
+			"type": "image",
+			"data": map[string]any{
+				"file":     b64,
+				"sub_type": 1,
+				"subType":  1,
+			},
+		},
+	}
 	return a.sendSegments(ctx, channel, segs)
 }
 
