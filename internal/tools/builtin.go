@@ -114,6 +114,10 @@ func (*sendMessageTool) Definition() llm.ToolDefinition {
 						"items":       map[string]any{"type": "string"},
 						"description": "可选：在首条气泡开头艾特的群友 QQ 号或昵称列表。",
 					},
+					"continue_turn": map[string]any{
+						"type":        "boolean",
+						"description": "可选：发完消息后是否还要继续在本轮调用其他工具（默认 false，发完即结束本轮；例如先说“稍等我查一下”再紧接着调 web_search/art_draw 时传 true）。",
+					},
 				},
 			},
 		},
@@ -125,13 +129,14 @@ func (*sendMessageTool) Execute(ctx context.Context, tc *core.TurnContext, rawAr
 		return core.ToolResult{Output: "当前为静默模式，禁止外发消息。", IsError: true}
 	}
 	var args struct {
-		Bubbles []string `json:"bubbles"`
-		Text    string   `json:"text"`
-		Meme    string   `json:"meme"`
-		Images  []string `json:"images"`
-		Files   []string `json:"files"`
-		ReplyTo string   `json:"reply_to"`
-		At      []string `json:"at"`
+		Bubbles      []string `json:"bubbles"`
+		Text         string   `json:"text"`
+		Meme         string   `json:"meme"`
+		Images       []string `json:"images"`
+		Files        []string `json:"files"`
+		ReplyTo      string   `json:"reply_to"`
+		At           []string `json:"at"`
+		ContinueTurn bool     `json:"continue_turn"`
 	}
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
 		return core.ToolResult{Output: "参数解析失败: " + err.Error(), IsError: true}
@@ -202,7 +207,7 @@ func (*sendMessageTool) Execute(ctx context.Context, tc *core.TurnContext, rawAr
 	}
 	return core.ToolResult{
 		Output:  "已发送 " + strings.Join(summary, "、"),
-		EndTurn: true,
+		EndTurn: !args.ContinueTurn,
 	}
 }
 

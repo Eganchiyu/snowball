@@ -256,3 +256,55 @@ func TestAddressedHumanNudgesOutOfFalseSilent(t *testing.T) {
 		t.Fatalf("expected reply after nudge, got %+v", rep.SentBubbles)
 	}
 }
+
+func TestSendMessageContinueTurn(t *testing.T) {
+	dir := t.TempDir()
+	seed, _ := memory.OpenSeed(dir)
+	st, err := memory.OpenStore(dir, memory.NoopEmbedder{})
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	defer st.Close()
+
+	sender := &recordedSender{}
+	mockLLM := &scriptedLLM{
+		handler: func(idx int, _ llm.ChatRequest) llm.ChatResponse {
+			if idx == 0 {
+				return llm.ChatResponse{
+					ToolCalls: []llm.ToolCall{{
+						ID:        "c1",
+						Name:      "send_message",
+						Arguments: json.RawMessage(`{"text":"稍等一下，我去翻下小本本～","continue_turn":true}`),
+					}},
+				}
+			}
+			return llm.ChatResponse{
+				ToolCalls: []llm.ToolCall{{
+					ID:        "c2",
+					Name:      "send_message",
+					Arguments: json.RawMessage(`{"text":"查完啦，结果在这里！"}`),
+				}},
+			}
+		},
+	}
+
+	eng := core.NewEngine(config.Default(), seed, st, nil, mockLLM, sender)
+	tools.RegisterBuiltin(eng)
+
+	rep, err := eng.ProcessTurn(context.Background(), []core.Event{{
+		ID:              "u-cont-1",
+		Source:          "qq",
+		Channel:         "qq:private:737337230",
+		Actor:           core.Actor{ID: "737337230", Name: "哥哥", IsMaster: true},
+		Kind:            "message",
+		Content:         "先应一声再给我发结果",
+		AddressedToSelf: true,
+		Timestamp:       time.Now().UTC(),
+	}})
+	if err != nil {
+		t.Fatalf("ProcessTurn: %v", err)
+	}
+	if len(mockLLM.requests) != 2 || len(rep.SentBubbles) != 2 {
+		t.Fatalf("expected 2 steps and 2 bubbles with continue_turn, got reqs=%d sent=%+v", len(mockLLM.requests), rep.SentBubbles)
+	}
+}
