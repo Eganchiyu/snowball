@@ -105,6 +105,7 @@ func HasRichStructure(text string) bool {
 	if strings.TrimSpace(src) == "" {
 		return false
 	}
+	totalRunes := len([]rune(strings.TrimSpace(src)))
 	tableRows := 0
 	listItems := 0
 	for _, raw := range strings.Split(src, "\n") {
@@ -126,7 +127,7 @@ func HasRichStructure(text string) bool {
 		}
 		if mdOrderedRe.MatchString(line) || mdBulletRe.MatchString(line) {
 			listItems++
-			if listItems >= 2 {
+			if listItems >= 3 || (listItems >= 2 && totalRunes >= 80) {
 				return true
 			}
 			continue

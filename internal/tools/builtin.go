@@ -85,7 +85,7 @@ func (*sendMessageTool) Definition() llm.ToolDefinition {
 					"bubbles": map[string]any{
 						"type":        "array",
 						"items":       map[string]any{"type": "string"},
-						"description": "要发送的气泡列表，每条像真人 QQ 发言一样简短自然。",
+						"description": "要发送的气泡列表：日常闲聊简短自然纯口语；若需发代码/表格/长篇整理，整段用 Markdown 放进单条气泡即可自动渲染为手账卡片与合并转发。",
 					},
 					"text": map[string]any{
 						"type":        "string",

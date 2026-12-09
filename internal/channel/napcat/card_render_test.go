@@ -13,6 +13,12 @@ func TestShouldRenderAsCardAndInlineMemes(t *testing.T) {
 	if ShouldRenderAsCard("在的在的哥哥大人～今天吃什么呀") {
 		t.Fatalf("ordinary casual bubble must NOT trigger card rendering")
 	}
+	if ShouldRenderAsCard("- 吃饭\n- 睡觉") {
+		t.Fatalf("tiny 2-line casual list must NOT trigger card rendering")
+	}
+	if !ShouldRenderAsCard("- 第一条\n- 第二条\n- 第三条") {
+		t.Fatalf("3-item list should trigger card rendering")
+	}
 	if !ShouldRenderAsCard("## 结论\n这里有一段总结") {
 		t.Fatalf("heading should trigger card rendering")
 	}
