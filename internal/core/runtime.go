@@ -210,6 +210,14 @@ func (r *Runtime) handleBatch(ctx context.Context, batch []Event) {
 		return
 	}
 
+	// Hard gate for inbound/scheduled events that require the target QQ group to be active.
+	if primary.RequireActive && r.Guard != nil {
+		if gid, ok := extractGroupID(primary.Channel); ok && !r.Guard.IsGroupActive(gid) {
+			r.Logger.Info("[INBOUND] skip dormant group", "ch", primary.Channel, "kind", primary.Kind, "source", primary.Source)
+			return
+		}
+	}
+
 	isGroupChat := strings.Contains(primary.Channel, ":group:") && (primary.Kind == "message" || primary.Kind == "poke")
 	preview := batchPreview(batch, 48)
 	var eval GuardEval

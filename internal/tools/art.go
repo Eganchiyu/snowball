@@ -101,6 +101,10 @@ func (*artDrawTool) Definition() llm.ToolDefinition {
 						"type":        "string",
 						"description": "可选：一句简短中文创作意图备注（用于进度显示与完成后回忆）。",
 					},
+					"auto_send": map[string]any{
+						"type":        "boolean",
+						"description": "可选：默认 true（画完自动发到当前会话）。若画的是要嵌进日记海报的配图，请传 false，等画完回调后把路径传给 render_diary_poster 合成发整张海报。",
+					},
 				},
 				"required": []string{"prompt"},
 			},
@@ -120,6 +124,7 @@ func (t *artDrawTool) Execute(ctx context.Context, tc *core.TurnContext, rawArgs
 		Background    string   `json:"background"`
 		InputFidelity string   `json:"input_fidelity"`
 		Note          string   `json:"note"`
+		AutoSend      *bool    `json:"auto_send"`
 	}
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
 		return core.ToolResult{Output: "参数解析失败: " + err.Error(), IsError: true}
@@ -201,21 +206,37 @@ func (t *artDrawTool) Execute(ctx context.Context, tc *core.TurnContext, rawArgs
 
 	// Async path (daemon / QQ): submit and return immediately so group chat never stalls.
 	if t.pool != nil {
+		skipAutoSend := args.AutoSend != nil && !*args.AutoSend
+		var preload []string
+		if skipAutoSend {
+			preload = []string{"poster"}
+		}
 		job := t.pool.Submit(req, art.JobMeta{
-			Channel:     tc.Channel,
-			Actor:       core.Actor{ID: tc.ActorID, Name: tc.ActorName, IsMaster: tc.IsMaster},
-			UsedAssets:  usedKeys,
-			Note:        strings.TrimSpace(args.Note),
-			AspectRatio: args.AspectRatio,
-			Background:  bgMode,
-			Quality:     qualMode,
-			Prompt:      prompt,
+			Channel:       tc.Channel,
+			Actor:         core.Actor{ID: tc.ActorID, Name: tc.ActorName, IsMaster: tc.IsMaster},
+			UsedAssets:    usedKeys,
+			Note:          strings.TrimSpace(args.Note),
+			AspectRatio:   args.AspectRatio,
+			Background:    bgMode,
+			Quality:       qualMode,
+			Prompt:        prompt,
+			SkipAutoSend:  skipAutoSend,
+			PreloadGroups: preload,
 		})
 		refInfo := ""
 		if len(usedKeys) > 0 {
 			refInfo = fmt.Sprintf("，参考资产：%s", strings.Join(usedKeys, "、"))
 		}
 		tc.ToolFoldNotes = append(tc.ToolFoldNotes, fmt.Sprintf("[已提交后台画图 %s%s]", job.ID, refInfo))
+		if skipAutoSend {
+			return core.ToolResult{
+				Output: fmt.Sprintf(
+					"已提交后台配图生成（任务 %s，不单独发出原图）：画幅 %s，背景 %s%s。\n"+
+						"画好后会回调唤醒你并附文件路径，届时直接把文件路径传给 render_diary_poster(illustration_path=...) 合成整张海报发送即可；现在直接输出 [SILENT] 安静等待画图完成即可。",
+					job.ID, targetSize, bgMode, refInfo,
+				),
+			}
+		}
 		return core.ToolResult{
 			Output: fmt.Sprintf(
 				"已提交后台生成（任务 %s）：画幅 %s，背景 %s%s。\n"+

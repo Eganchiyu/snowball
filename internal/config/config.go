@@ -30,8 +30,31 @@ type Config struct {
 	Maid      MaidConfig        `yaml:"maid"`
 	Art       ArtConfig         `yaml:"art"`
 	Web       WebConfig         `yaml:"web"`
+	Inbound   InboundConfig     `yaml:"inbound"`
 	MCP       []MCPServerConfig `yaml:"mcp"`
 	NapCat    NapCatConfig      `yaml:"napcat"`
+}
+
+// InboundConfig configures Snowball's unified inbound event subscription bus (local HTTP webhook + periodic schedules).
+type InboundConfig struct {
+	WebhookAddr   string               `yaml:"webhook_addr"`  // loopback listen address (e.g. "127.0.0.1:18782"); empty disables HTTP endpoint
+	WebhookToken  string               `yaml:"webhook_token"` // optional Bearer / X-Snowball-Token auth
+	PosterDir     string               `yaml:"poster_dir"`    // output directory for rendered daily posters (default ./workspace/posters)
+	Subscriptions []SubscriptionConfig `yaml:"subscriptions"` // periodic cron-like subscriptions
+}
+
+// SubscriptionConfig defines one declarative periodic inbound trigger.
+type SubscriptionConfig struct {
+	ID            string   `yaml:"id"`
+	Enabled       bool     `yaml:"enabled"`
+	Kind          string   `yaml:"kind"`           // "daily_diary_poster" | "prompt"
+	Schedule      string   `yaml:"schedule"`       // daily local time "HH:MM" (e.g. "23:30")
+	Weekdays      []string `yaml:"weekdays"`       // optional weekday filter (e.g. ["mon","wed","fri","sun"]); empty = every day
+	Target        string   `yaml:"target"`         // "active_groups" | "qq:group:<gid>" | "qq:private:<uid>"
+	RequireActive bool     `yaml:"require_active"` // if true, dormant QQ groups are skipped with 0 LLM cost
+	PreloadGroups []string `yaml:"preload_groups"` // deferred tool groups pre-loaded for this turn (e.g. ["art", "poster"])
+	Prompt        string   `yaml:"prompt"`         // prompt body for kind="prompt" (or extra instruction for built-in kinds)
+	MinMessages   int      `yaml:"min_messages"`   // optional minimum daily messages for daily_diary_poster (default 3)
 }
 
 // WebConfig configures real-time web search (Tavily / SearXNG / DuckDuckGo fallback) and web_fetch.
@@ -245,6 +268,10 @@ func Default() *Config {
 		},
 		Web: WebConfig{
 			TimeoutSeconds: 20,
+		},
+		Inbound: InboundConfig{
+			WebhookAddr: "127.0.0.1:18782",
+			PosterDir:   "./workspace/posters",
 		},
 		NapCat: NapCatConfig{
 			Enabled:         false,

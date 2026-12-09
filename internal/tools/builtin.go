@@ -64,6 +64,7 @@ func RegisterBuiltinWithArtPool(e *core.Engine, artPool *art.JobPool) {
 		e.Tools.RegisterDeferred("vision", "瞄一眼哥哥宿舍桌面外置摄像头与电脑当前画面（仅自己看，严禁发群原图）", &captureFrameTool{})
 	}
 	RegisterArtTools(e, artPool)
+	RegisterPosterTools(e)
 	if len(e.Tools.DeferredGroups()) > 0 || len(e.Config.MCP) > 0 {
 		e.Tools.Register(&loadToolsTool{})
 	}

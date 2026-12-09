@@ -119,6 +119,25 @@ func (g *RhythmGuard) IsGroupActive(groupID string) bool {
 	return g.groupActive[strings.TrimSpace(groupID)]
 }
 
+// ActiveGroupIDs returns a sorted snapshot of all currently enabled QQ group IDs.
+func (g *RhythmGuard) ActiveGroupIDs() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	out := make([]string, 0, len(g.groupActive))
+	for gid, on := range g.groupActive {
+		if on && strings.TrimSpace(gid) != "" {
+			out = append(out, gid)
+		}
+	}
+	// Deterministic ordering
+	for i := 1; i < len(out); i++ {
+		for j := i; j > 0 && out[j] < out[j-1]; j-- {
+			out[j], out[j-1] = out[j-1], out[j]
+		}
+	}
+	return out
+}
+
 // SetGroupActive toggles a QQ group's active state and returns a copy of the map for persistence.
 func (g *RhythmGuard) SetGroupActive(groupID string, active bool) map[string]bool {
 	g.mu.Lock()

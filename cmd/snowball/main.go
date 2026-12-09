@@ -2,11 +2,14 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -18,6 +21,7 @@ import (
 	"snowball/internal/channel/napcat"
 	"snowball/internal/config"
 	"snowball/internal/core"
+	"snowball/internal/inbound"
 	"snowball/internal/jargon"
 	"snowball/internal/llm"
 	"snowball/internal/mcp"
@@ -40,6 +44,8 @@ func main() {
 		runChat(os.Args[2:])
 	case "run":
 		runDaemon(os.Args[2:])
+	case "emit":
+		runEmit(os.Args[2:])
 	default:
 		usage()
 		os.Exit(2)
@@ -47,8 +53,9 @@ func main() {
 }
 
 func usage() {
-	fmt.Println("Snowball CLI (v0.3)")
+	fmt.Println("Snowball CLI (v0.4)")
 	fmt.Println("  snowball run    [-config ./config.yaml]")
+	fmt.Println("  snowball emit   [-addr http://127.0.0.1:18782] [-channel qq:group:123] [-sub daily-diary-poster] [-require-active] [-preload art,poster] [-content '...']")
 	fmt.Println("  snowball chat   [-config ./config.yaml] [-seed ./seed] [-channel cli:master] [-thought]")
 	fmt.Println("  snowball stats  [-seed ./seed]")
 	fmt.Println("  snowball search [-seed ./seed] [-embed http://127.0.0.1:18781] [-chat <gid>] [-k 5] <query>")
@@ -393,10 +400,86 @@ func runDaemon(args []string) {
 		}()
 	}
 
+	bus := inbound.NewBus(rt, cfg, logger)
+	go bus.RunScheduler(ctx)
+	if strings.TrimSpace(cfg.Inbound.WebhookAddr) != "" {
+		go func() {
+			if err := bus.RunWebhook(ctx); err != nil && ctx.Err() == nil {
+				logger.Error("inbound webhook stopped", "err", err)
+			}
+		}()
+	}
+
 	if err := rt.Run(ctx); err != nil && ctx.Err() == nil {
 		fatal(err)
 	}
 	logger.Info("snowball shutdown cleanly")
+}
+
+func runEmit(args []string) {
+	fs := flag.NewFlagSet("emit", flag.ExitOnError)
+	addr := fs.String("addr", "http://127.0.0.1:18782", "Snowball inbound webhook base URL")
+	token := fs.String("token", "", "optional X-Snowball-Token")
+	channel := fs.String("channel", "", "target channel (e.g. qq:group:1057020972 or qq:private:737337230)")
+	subID := fs.String("sub", "", "optional subscription ID to trigger (e.g. daily-diary-poster)")
+	source := fs.String("source", "cli_emit", "event source label")
+	kind := fs.String("kind", "subscription", "event kind")
+	actorName := fs.String("actor", "外部订阅", "actor display name")
+	content := fs.String("content", "", "inbound message content")
+	summary := fs.String("summary", "", "optional compact Layer-1 history_summary")
+	preload := fs.String("preload", "", "comma-separated deferred tool groups to preload (e.g. art,poster)")
+	requireActive := fs.Bool("require-active", true, "skip dormant QQ groups with 0 LLM cost")
+	_ = fs.Parse(args)
+
+	if strings.TrimSpace(*content) == "" && len(fs.Args()) > 0 {
+		*content = strings.Join(fs.Args(), " ")
+	}
+	var preloadList []string
+	for _, g := range strings.Split(*preload, ",") {
+		if g = strings.TrimSpace(g); g != "" {
+			preloadList = append(preloadList, g)
+		}
+	}
+
+	payload := inbound.WebhookEventRequest{
+		TriggerSubscription: strings.TrimSpace(*subID),
+		Channel:             strings.TrimSpace(*channel),
+		Source:              strings.TrimSpace(*source),
+		Kind:                strings.TrimSpace(*kind),
+		ActorName:           strings.TrimSpace(*actorName),
+		Content:             strings.TrimSpace(*content),
+		HistorySummary:      strings.TrimSpace(*summary),
+		RequireActive:       *requireActive,
+		PreloadGroups:       preloadList,
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		fatal(err)
+	}
+	endpoint := strings.TrimRight(strings.TrimSpace(*addr), "/") + "/event"
+	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(raw))
+	if err != nil {
+		fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if t := strings.TrimSpace(*token); t != "" {
+		req.Header.Set("X-Snowball-Token", t)
+	}
+
+	client := &http.Client{
+		Timeout:   30 * time.Second,
+		Transport: &http.Transport{Proxy: nil},
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	fmt.Printf("HTTP %d\n%s\n", resp.StatusCode, strings.TrimSpace(string(body)))
+	if resp.StatusCode >= 400 {
+		os.Exit(1)
+	}
 }
 
 func mountMCPServers(ctx context.Context, servers []config.MCPServerConfig, reg *core.ToolRegistry, logger *slog.Logger) []*mcp.Client {

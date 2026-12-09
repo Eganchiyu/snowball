@@ -100,6 +100,21 @@ web:
   proxy_url: ""
   timeout_seconds: 20
 
+# 统一 Inbound 事件订阅底座（本机 Webhook 注入 + 周期定时订阅）
+inbound:
+  webhook_addr: "127.0.0.1:18782"
+  webhook_token: ""
+  poster_dir: "./workspace/posters"
+  subscriptions:
+    - id: "daily-diary-poster"
+      enabled: true
+      kind: "daily_diary_poster"
+      schedule: "23:30"
+      target: "active_groups"
+      require_active: true
+      preload_groups: ["art", "poster"]
+      min_messages: 3
+
 # 可选外部 MCP Sidecar（默认 eager=false 延迟懒加载，平时 0 Schema 污染）
 mcp:
   - name: "browser"

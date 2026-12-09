@@ -39,6 +39,7 @@ type Event struct {
 	ReplyToSummary   string
 	AddressedToSelf  bool
 	AddressedToOther bool
+	RequireActive    bool     // if true and Channel is a QQ group, skip with 0 LLM cost when the group switch is off
 	PreloadGroups    []string // optional deferred tool groups pre-activated for this turn (e.g. /抽图 -> ["art"])
 	Timestamp        time.Time
 }

@@ -15,14 +15,16 @@ import (
 
 // JobMeta captures compact human-readable metadata for one async drawing job.
 type JobMeta struct {
-	Channel     string
-	Actor       core.Actor
-	UsedAssets  []string
-	Note        string
-	AspectRatio string
-	Background  string
-	Quality     string
-	Prompt      string
+	Channel       string
+	Actor         core.Actor
+	UsedAssets    []string
+	Note          string
+	AspectRatio   string
+	Background    string
+	Quality       string
+	Prompt        string
+	SkipAutoSend  bool     // when true, do not auto-send raw artwork (e.g. illustration meant to be embedded in a poster)
+	PreloadGroups []string // optional deferred groups to pre-load on art_done callback
 }
 
 // Job tracks one in-flight or completed background artwork generation.
@@ -148,7 +150,7 @@ func (p *JobPool) runJob(job *Job, req GenerateRequest) {
 	p.logger.Info("[ART] job done", "id", job.ID, "ch", job.Channel, "file", filepath.Base(res.FilePath), "size", res.Size, "bytes", res.Bytes)
 
 	autoSent := false
-	if p.sender != nil {
+	if p.sender != nil && !job.Meta.SkipAutoSend {
 		sendCtx, scancel := context.WithTimeout(context.Background(), 45*time.Second)
 		if serr := p.sender.Send(sendCtx, core.OutboundMessage{
 			Channel: job.Channel,
@@ -177,7 +179,9 @@ func (p *JobPool) emitSuccess(job *Job, res GenerateResult, autoSent bool) {
 	if len(job.Meta.UsedAssets) > 0 {
 		lines = append(lines, "- 参考资产: "+strings.Join(job.Meta.UsedAssets, "、"))
 	}
-	if autoSent {
+	if job.Meta.SkipAutoSend {
+		lines = append(lines, "- 按要求未单独发出原图，可直接把该文件路径传给后续排版工具（如 render_diary_poster 的 illustration_path）或 send_message(images=[...])。")
+	} else if autoSent {
 		lines = append(lines, "- 这张成品已经自动发到当前会话里了，**不要**再用 send_message(images=...) 重复发送。")
 	} else {
 		lines = append(lines, "- 自动发送未成功，请用 send_message(images=[该文件路径], bubbles=[...]) 把它发出去。")
@@ -195,6 +199,7 @@ func (p *JobPool) emitSuccess(job *Job, res GenerateResult, autoSent bool) {
 		HistorySummary:  summary,
 		Media:           []core.MediaAttachment{{Kind: "image", Path: res.FilePath, Name: filepath.Base(res.FilePath)}},
 		AddressedToSelf: true,
+		PreloadGroups:   job.Meta.PreloadGroups,
 		Timestamp:       time.Now().UTC(),
 	})
 }
