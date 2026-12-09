@@ -75,10 +75,10 @@ func (r *Runtime) Submit(ev Event) {
 	}
 
 	isGroup := strings.Contains(ev.Channel, ":group:")
-	isAddressed := ev.AddressedToSelf
-	if isGroup && !isAddressed && r.Guard != nil {
-		isAddressed = r.Guard.mentionsAlias(strings.ToLower(ev.Content))
+	if isGroup && !ev.AddressedToSelf && r.Guard != nil && r.Guard.mentionsAlias(strings.ToLower(ev.Content)) {
+		ev.AddressedToSelf = true
 	}
+	isAddressed := ev.AddressedToSelf
 
 	r.debMu.Lock()
 	b := r.pending[ev.Channel]
@@ -259,7 +259,7 @@ func (r *Runtime) handleBatch(ctx context.Context, batch []Event) {
 	}
 
 	if isGroupChat && r.Guard != nil {
-		anyAddressed := false
+		anyAddressed := eval.Reason == "addressed"
 		var partnerIDs []string
 		seen := make(map[string]bool)
 		for _, ev := range batch {

@@ -227,9 +227,13 @@ func (e *Engine) ProcessTurn(ctx context.Context, batch []Event) (TurnReport, er
 	}
 
 	var actorIDs []string
+	humanAddressed := false
 	for _, ev := range batch {
 		if ev.Actor.ID != "" && !ev.Actor.IsBot {
 			actorIDs = append(actorIDs, ev.Actor.ID)
+		}
+		if ev.AddressedToSelf && !ev.Actor.IsBot && (ev.Kind == "message" || ev.Kind == "poke") {
+			humanAddressed = true
 		}
 	}
 	inbox := e.attachActiveTurn(channel, strings.Contains(channel, ":group:"), actorIDs, allMaster)
@@ -239,6 +243,7 @@ func (e *Engine) ProcessTurn(ctx context.Context, batch []Event) (TurnReport, er
 		}
 	}()
 
+	nudgedAddressed := false
 	for step := 0; step < maxSteps; step++ {
 		if step > 0 {
 			PruneOldVisionMessages(messages, 2)
@@ -264,6 +269,19 @@ func (e *Engine) ProcessTurn(ctx context.Context, batch []Event) (TurnReport, er
 
 		if len(resp.ToolCalls) == 0 {
 			if step < maxSteps-1 && e.injectMidTurnMessages(inbox, &messages, resp.Content) {
+				continue
+			}
+			// Guard against LLM false [SILENT] when a real user directly addressed Yuki.
+			if humanAddressed && tc.AllowOutbound && tc.SentCount == 0 && !nudgedAddressed &&
+				step < maxSteps-1 && extractFallbackSpoken(resp.Content) == "" {
+				nudgedAddressed = true
+				if strings.TrimSpace(resp.Content) != "" {
+					messages = append(messages, llm.Message{Role: "assistant", Content: resp.Content})
+				}
+				messages = append(messages, llm.Message{
+					Role:    "user",
+					Content: "刚刚有人直接叫了你的名字或艾特了你，不要保持沉默哦～不管对方是不是哥哥大人，都可以用 Yuki 机灵可爱的口吻自然回一句（想调皮拒绝或吐槽也完全可以），请调用 send_message 发出去。",
+				})
 				continue
 			}
 			break

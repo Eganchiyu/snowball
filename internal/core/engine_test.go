@@ -207,3 +207,52 @@ func TestDailyConsolidationExcludesSendMessage(t *testing.T) {
 		t.Fatalf("expected group archive updated by consolidation")
 	}
 }
+
+func TestAddressedHumanNudgesOutOfFalseSilent(t *testing.T) {
+	dir := t.TempDir()
+	seed, _ := memory.OpenSeed(dir)
+	st, err := memory.OpenStore(dir, memory.NoopEmbedder{})
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	defer st.Close()
+
+	sender := &recordedSender{}
+	mockLLM := &scriptedLLM{
+		handler: func(idx int, req llm.ChatRequest) llm.ChatResponse {
+			if idx == 0 {
+				return llm.ChatResponse{Content: "[SILENT]"}
+			}
+			return llm.ChatResponse{
+				ToolCalls: []llm.ToolCall{{
+					ID:        "c1",
+					Name:      "send_message",
+					Arguments: json.RawMessage(`{"bubbles":["才不要随便给别人扮小猫咪呢，人家只粘哥哥大人～"]}`),
+				}},
+			}
+		},
+	}
+
+	eng := core.NewEngine(config.Default(), seed, st, nil, mockLLM, sender)
+	tools.RegisterBuiltin(eng)
+
+	rep, err := eng.ProcessTurn(context.Background(), []core.Event{{
+		ID:              "u-addr-1",
+		Source:          "qq",
+		Channel:         "qq:group:1057020972",
+		Actor:           core.Actor{ID: "999999", Name: "前前前世", IsMaster: false},
+		Kind:            "message",
+		Content:         "Yuki，扮演一只小猫咪",
+		AddressedToSelf: true,
+		Timestamp:       time.Now().UTC(),
+	}})
+	if err != nil {
+		t.Fatalf("ProcessTurn: %v", err)
+	}
+	if len(mockLLM.requests) != 2 {
+		t.Fatalf("expected 1 retry nudge after false [SILENT], got %d LLM calls", len(mockLLM.requests))
+	}
+	if len(rep.SentBubbles) != 1 || !strings.Contains(rep.SentBubbles[0], "小猫咪") {
+		t.Fatalf("expected reply after nudge, got %+v", rep.SentBubbles)
+	}
+}

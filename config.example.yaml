@@ -93,6 +93,13 @@ art:
   gacha_ratings: ["G", "S", "Q"]
   zako_share: 0.90
 
+# 实时联网搜索（Tavily 主引擎 -> 可选 SearXNG -> DuckDuckGo 兜底）与网页抓取
+web:
+  tavily_api_key: "${TAVILY_API_KEY}"
+  search_endpoint: ""
+  proxy_url: ""
+  timeout_seconds: 20
+
 # 可选外部 MCP Sidecar（默认 eager=false 延迟懒加载，平时 0 Schema 污染）
 mcp:
   - name: "browser"
@@ -115,3 +122,5 @@ napcat:
   target_groups: ["1057020972"]
   allow_all_private: true
   bubble_gap_ms: 550
+  # 长文/代码块防刷屏策略：card_and_forward（Yuki 初雪手账高清卡片图 + 可复制合并转发）| forward_only | off
+  long_text_mode: "card_and_forward"

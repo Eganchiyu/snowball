@@ -29,8 +29,17 @@ type Config struct {
 	Jargon    JargonConfig      `yaml:"jargon"`
 	Maid      MaidConfig        `yaml:"maid"`
 	Art       ArtConfig         `yaml:"art"`
+	Web       WebConfig         `yaml:"web"`
 	MCP       []MCPServerConfig `yaml:"mcp"`
 	NapCat    NapCatConfig      `yaml:"napcat"`
+}
+
+// WebConfig configures real-time web search (Tavily / SearXNG / DuckDuckGo fallback) and web_fetch.
+type WebConfig struct {
+	TavilyAPIKey   string `yaml:"tavily_api_key"`
+	SearchEndpoint string `yaml:"search_endpoint"` // optional SearXNG JSON endpoint
+	ProxyURL       string `yaml:"proxy_url"`       // optional HTTP/SOCKS5 proxy URL for web_search/web_fetch
+	TimeoutSeconds int    `yaml:"timeout_seconds"` // default 20
 }
 
 // ArtConfig configures native Go image generation, character reference assets, and /抽图 prompt gacha.
@@ -149,6 +158,8 @@ type NapCatConfig struct {
 	TargetGroups    []string `yaml:"target_groups"`
 	AllowAllPrivate bool     `yaml:"allow_all_private"`
 	BubbleGapMs     int      `yaml:"bubble_gap_ms"`
+	LongTextMode    string   `yaml:"long_text_mode"` // "card_and_forward" (default) | "forward_only" | "off"
+	CardPython      string   `yaml:"card_python"`    // optional python binary with playwright for Yuki note card rendering
 }
 
 var envVarRe = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
@@ -223,6 +234,9 @@ func Default() *Config {
 			GachaRatings:   []string{"G", "S", "Q"},
 			ZakoShare:      0.90,
 		},
+		Web: WebConfig{
+			TimeoutSeconds: 20,
+		},
 		NapCat: NapCatConfig{
 			Enabled:         false,
 			WSURL:           "ws://127.0.0.1:3001",
@@ -230,6 +244,7 @@ func Default() *Config {
 			MasterIDs:       []string{"737337230"},
 			AllowAllPrivate: true,
 			BubbleGapMs:     550,
+			LongTextMode:    "card_and_forward",
 		},
 	}
 }
@@ -382,9 +397,26 @@ func (c *Config) Normalize() {
 	if strings.TrimSpace(c.Art.OutputDir) == "" {
 		c.Art.OutputDir = filepath.Join(filepath.Dir(c.SeedDir), "workspace", "generated")
 	}
+	c.Web.TavilyAPIKey = strings.TrimSpace(c.Web.TavilyAPIKey)
+	c.Web.SearchEndpoint = strings.TrimRight(strings.TrimSpace(c.Web.SearchEndpoint), "/")
+	c.Web.ProxyURL = strings.TrimSpace(c.Web.ProxyURL)
+	if c.Web.TimeoutSeconds <= 0 {
+		c.Web.TimeoutSeconds = 20
+	}
 	if c.NapCat.BubbleGapMs <= 0 {
 		c.NapCat.BubbleGapMs = 550
 	}
+	switch strings.ToLower(strings.TrimSpace(c.NapCat.LongTextMode)) {
+	case "", "auto", "card_and_forward":
+		c.NapCat.LongTextMode = "card_and_forward"
+	case "forward_only", "forward":
+		c.NapCat.LongTextMode = "forward_only"
+	case "off", "none", "disabled":
+		c.NapCat.LongTextMode = "off"
+	default:
+		c.NapCat.LongTextMode = "card_and_forward"
+	}
+	c.NapCat.CardPython = strings.TrimSpace(c.NapCat.CardPython)
 	if c.MasterID != "" && !c.IsMasterID(c.MasterID) {
 		c.NapCat.MasterIDs = append(c.NapCat.MasterIDs, c.MasterID)
 	}

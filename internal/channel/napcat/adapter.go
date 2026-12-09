@@ -355,6 +355,30 @@ func (a *Adapter) Send(ctx context.Context, msg core.OutboundMessage) error {
 		if rawBubble == "" {
 			continue
 		}
+		// Rich Markdown (code blocks, tables, headings, lists) or long text -> Yuki Note Card PNG + merged forward.
+		if a.cfg.NapCat.LongTextMode != "off" {
+			cleanCardText, inlineMemes := extractInlineMemes(rawBubble)
+			if ShouldRenderAsCard(cleanCardText) {
+				if err := a.sendLongTextBubble(ctx, msg, cleanCardText, sentTextCount, gap); err != nil {
+					return err
+				}
+				sentTextCount++
+				for _, mq := range inlineMemes {
+					if sentMemeCount >= 2 {
+						break
+					}
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
+					case <-time.After(gap):
+					}
+					a.deliverSticker(ctx, msg.Channel, mq, replyCtx)
+					sentMemeCount++
+				}
+				continue
+			}
+		}
+
 		matches := memeTagRe.FindAllStringSubmatchIndex(rawBubble, -1)
 		if len(matches) == 0 {
 			if err := a.sendOneTextBubble(ctx, msg, rawBubble, sentTextCount, gap); err != nil {
@@ -481,6 +505,126 @@ func (a *Adapter) sendOneTextBubble(ctx context.Context, msg core.OutboundMessag
 		return err
 	}
 	return nil
+}
+
+func extractInlineMemes(s string) (clean string, memes []string) {
+	matches := memeTagRe.FindAllStringSubmatch(s, -1)
+	if len(matches) == 0 {
+		return strings.TrimSpace(s), nil
+	}
+	for _, m := range matches {
+		if q := strings.TrimSpace(m[1]); q != "" {
+			memes = append(memes, q)
+		}
+	}
+	clean = strings.TrimSpace(memeTagRe.ReplaceAllString(s, ""))
+	return clean, memes
+}
+
+func (a *Adapter) sendLongTextBubble(ctx context.Context, msg core.OutboundMessage, text string, index int, gap time.Duration) error {
+	if index > 0 && gap > 0 {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(gap):
+		}
+	}
+
+	sentCard := false
+	if a.cfg.NapCat.LongTextMode == "card_and_forward" {
+		now := time.Now().In(a.cfg.Location())
+		pngBytes, err := RenderYukiCardPNG(ctx, a.cfg.NapCat.CardPython, a.cfg.Name, text, now)
+		if err == nil && len(pngBytes) > 0 {
+			var segs []map[string]any
+			if index == 0 && strings.TrimSpace(msg.ReplyTo) != "" {
+				segs = append(segs, map[string]any{"type": "reply", "data": map[string]any{"id": strings.TrimSpace(msg.ReplyTo)}})
+			}
+			if index == 0 && len(msg.AtIDs) > 0 && strings.HasPrefix(msg.Channel, "qq:group:") {
+				for _, rawTarget := range msg.AtIDs {
+					uid, uerr := a.ResolveUserID(ctx, msg.Channel, rawTarget)
+					if uerr != nil || uid == "" {
+						continue
+					}
+					segs = append(segs, map[string]any{"type": "at", "data": map[string]any{"qq": uid}})
+				}
+			}
+			segs = append(segs, map[string]any{
+				"type": "image",
+				"data": map[string]any{"file": "base64://" + base64.StdEncoding.EncodeToString(pngBytes)},
+			})
+			if serr := a.sendSegments(ctx, msg.Channel, segs); serr != nil {
+				return serr
+			}
+			sentCard = true
+			a.logger.Info("[CARD] sent", "ch", msg.Channel, "runes", len([]rune(text)), "png_bytes", len(pngBytes))
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(600 * time.Millisecond):
+			}
+		} else if err != nil {
+			a.logger.Warn("[CARD] render failed, falling back to forward message", "ch", msg.Channel, "err", err)
+		}
+	}
+
+	if err := a.sendForwardText(ctx, msg.Channel, text); err != nil {
+		if sentCard {
+			a.logger.Warn("[FORWARD] failed after card sent", "ch", msg.Channel, "err", err)
+			return nil
+		}
+		a.logger.Warn("[FORWARD] failed, falling back to plain text bubble", "ch", msg.Channel, "err", err)
+		return a.sendOneTextBubble(ctx, msg, text, 0, 0)
+	}
+	a.logger.Info("[FORWARD] sent", "ch", msg.Channel, "runes", len([]rune(text)))
+	return nil
+}
+
+func (a *Adapter) sendForwardText(ctx context.Context, channel, text string) error {
+	uin := strings.TrimSpace(a.cfg.NapCat.SelfID)
+	if uin == "" {
+		uin = "10000"
+	}
+	nickname := strings.TrimSpace(a.cfg.Name)
+	if nickname == "" {
+		nickname = "Yuki"
+	}
+	parts := SplitForwardNodes(text, forwardNodeMaxRunes)
+	nodes := make([]map[string]any, 0, len(parts))
+	for _, part := range parts {
+		nodes = append(nodes, map[string]any{
+			"type": "node",
+			"data": map[string]any{
+				"uin":      uin,
+				"nickname": nickname,
+				"content": []map[string]any{
+					{"type": "text", "data": map[string]any{"text": part}},
+				},
+			},
+		})
+	}
+	if strings.HasPrefix(channel, "qq:group:") {
+		gid, err := strconv.ParseInt(strings.TrimPrefix(channel, "qq:group:"), 10, 64)
+		if err != nil {
+			return err
+		}
+		_, err = a.CallAction(ctx, "send_group_forward_msg", map[string]any{
+			"group_id": gid,
+			"messages": nodes,
+		})
+		return err
+	}
+	if strings.HasPrefix(channel, "qq:private:") {
+		uid, err := strconv.ParseInt(strings.TrimPrefix(channel, "qq:private:"), 10, 64)
+		if err != nil {
+			return err
+		}
+		_, err = a.CallAction(ctx, "send_private_forward_msg", map[string]any{
+			"user_id":  uid,
+			"messages": nodes,
+		})
+		return err
+	}
+	return fmt.Errorf("unsupported napcat channel %q for forward", channel)
 }
 
 func (a *Adapter) deliverSticker(ctx context.Context, channel, memeQuery, replyCtx string) {

@@ -78,7 +78,9 @@ docker start yuki   # 切回旧版前请先停 Snowball，避免双 BOT 同时�
   - 提高 `rhythm.reply_threshold`（如 `50 -> 58`）；
   - 缩短 `rhythm.active_window_seconds`（如 `45 -> 15`）或减少 `rhythm.max_partner_follow_ups`（如 `3 -> 1`）；
   - 调大 `rhythm.group_debounce_ms`（当前 `30000` = 30s）。
-- **启用小女仆 / 摄像头 / MCP 外设**：
+- **启用小女仆 / 摄像头 / MCP / 联网与手账卡片**：
+  - 联网搜索：在 `web.tavily_api_key` 填入 Tavily API Key（未配或超额时自动降级 `web.search_endpoint` SearXNG 或 DuckDuckGo）；
+  - 长文/代码块防刷屏：`napcat.long_text_mode` 支持 `card_and_forward`（默认：Yuki「初雪手账」2× 卡片图 + 可复制合并转发）、`forward_only`（纯合并转发）、`off`（纯气泡）；
   - 小女仆：把 `maid.default_backend` 从 `"off"` 改为 `"subagent"` 或 `"dsh"`，并设 `maid.max_concurrent: 3`；
   - 宿舍摄像头：设 `camera_bridge_url: "http://127.0.0.1:8779"`（自动注册为延迟组 `vision`）；
   - 外部 MCP：在 `mcp:` 列表中添加 `browser` / `phone` / `art_gacha` Sidecar 配置（默认 `eager: false` 懒加载）。

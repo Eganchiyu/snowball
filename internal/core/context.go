@@ -53,6 +53,7 @@ func (e *Engine) BuildStaticSystemPrompt(channel string) string {
 		env.WriteString("- 遇到耗时重活（写代码、查资料、多步操作）可先随口应一声，再调 `delegate_to_maid` 派后台小女仆并行去做（自动编号 #1 #2，完成后自动汇报，随时可用 `stop_maid` 叫停），不阻塞当前聊天。\n")
 	}
 	env.WriteString("- 需要查群成员、群文件、群历史或给好友点赞可用 `qq_action`；想在群聊中悄悄汇报给哥哥大人可用 `send_master_private`。\n")
+	env.WriteString("- 需要查实时资讯/资料可用 `web_search`（支持并发多关键词），读网页或 GitHub 仓库可用 `web_fetch`，阅读本地文件或下载的群文件（PDF/Word/Excel/PPT/Markdown 等）可用 `read_document`。\n")
 	env.WriteString("- 如需回忆更早的往事，可调用 `search_diary`；只有真正珍贵且值得长期记住的新约定/心愿，才用 `memory_write` 更新 `NOTEBOOK.md` 或档案。")
 	if groups := e.Tools.DeferredGroups(); len(groups) > 0 {
 		env.WriteString("\n- 按需扩展工具包（需要时先调 `load_tools(groups=[...])` 挂载）：")
@@ -146,7 +147,12 @@ func (e *Engine) BuildEpochMessages(
 
 	tail.WriteString("\n\n【本轮新消息】")
 	var imagePaths []string
+	humanAddressedGroup := false
+	isGroupCh := strings.Contains(channel, ":group:")
 	for _, ev := range batch {
+		if isGroupCh && ev.AddressedToSelf && !ev.Actor.IsBot && (ev.Kind == "message" || ev.Kind == "poke") {
+			humanAddressedGroup = true
+		}
 		who := ev.Actor.Name
 		if who == "" {
 			who = ev.Actor.ID
@@ -202,6 +208,9 @@ func (e *Engine) BuildEpochMessages(
 			prefix = fmt.Sprintf("[#%s] %s", ev.PlatformMsgID, who)
 		}
 		tail.WriteString(fmt.Sprintf("\n%s: %s", prefix, strings.TrimSpace(line)))
+	}
+	if humanAddressedGroup {
+		tail.WriteString("\n[提示：本轮有群友直接叫了你或艾特了你，请用 Yuki 的口吻自然回应并调用 send_message，不要输出 [SILENT]]")
 	}
 
 	if len(imagePaths) > 0 {

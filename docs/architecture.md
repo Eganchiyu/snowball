@@ -114,7 +114,11 @@ seed/
 
 - **完整 QQ 对话与视觉链路（`internal/channel/napcat/` & `internal/llm/image.go`）**：
   - **入站全解析**：普通图片自动下载缓存至 `seed/media_cache/`（7 天 / 500 MB 自动清理），视觉 Provider 发送前自动等比缩放（≤1280px）+ JPEG 转 `data:` URI 内联；表情包优先命中 3,231 条 `sticker_cache`，未命中时后台单协程异步识图打标入库；完整解析 `json`/`xml` 分享卡片、`file`（含大小与 `file_id`）、`face` 小黄脸映射、`video`/`record`、`poke`/被 `@` 群名片解析与洁净 `reply` 引用摘要。
-  - **出站全能力与原生查询**：`send_message` 支持 `bubbles`/`text`/`meme`/`images`（本地原图 `base64://` 直发）/`files`（`upload_group_file`/`upload_private_file`）/`reply_to`/`at`（支持昵称解析）；内置 `send_master_private`（悄悄私聊主人并写入私聊历史）、增强 `qq_poke`（支持昵称解析）与 `qq_action`（`group_members`/`user_info`/`group_files`/`download_group_file`/`group_history`/`send_like`）。
+  - **出站全能力与防刷屏手账卡片**：`send_message` 支持 `bubbles`/`text`/`meme`/`images`（本地原图 `base64://` 直发）/`files`（`upload_group_file`/`upload_private_file`）/`reply_to`/`at`（支持昵称解析）；当单条气泡含代码块/表格/标题/多条列表或超长（>240 字 / ≥6 行）时，按 `napcat.long_text_mode` 自动渲染 **Yuki 专属「初雪手账」2× 高清 PNG 卡片**（`internal/channel/napcat/card_render.go`，浅冰蓝×樱粉明亮手账风、20px 舒适阅读字号、`chroma/v2` 代码高亮、独立无头 Chromium 渲染绝不触碰机主 Chrome）并紧跟可复制 OneBot 合并转发，渲染失败无缝降级纯合并转发；内置 `send_master_private`、增强 `qq_poke` 与 `qq_action`。
+- **常驻联网与文档感知（`internal/tools/web.go` & `internal/tools/document.go`）**：
+  - `web_search`（并发安全 Eager 工具）：支持单条或并发最多 4 条关键词搜索，三级降级链 `Tavily API`（含快速摘要与 `news` 主题）→ 可选 `SearXNG` → `DuckDuckGo HTML` 兜底；
+  - `web_fetch`（并发安全 Eager 工具）：GitHub 仓库链接走元数据 + `README.md` 并发快速通道，普通网页自动剥离脚本/样式与标签并支持 `offset` 分页续读，遇 SPA 页面自动提示改用 `browser`；
+  - `read_document`（并发安全 Eager 工具）：直读本地与 `workspace/group_files/` 下载的群文件，PDF 走宿主机 `pdfinfo`/`pdftotext`（支持按页切片），Word `.docx` / Excel `.xlsx` / PPT `.pptx` 全纯 Go 标准库解析，Markdown/HTML/JSON/CSV/代码支持 `offset` 分页并屏蔽敏感密钥路径。
 - **表情包发送（`internal/memory/stickers.go`）**：66 张已标注原图 + 768d 向量，结合语义点积、情绪标签与最近 4 张去重惩罚自然选图；双兼容 `send_message(meme="...")` 与 `[MEME:xxx]`，走 `base64://` + `sub_type: 1`。
 - **纯 Go 原生画图、异步生图池与 KV-Cache 友好软聚焦（`internal/art/`、`internal/core/focus.go` & `internal/tools/art.go`）**：
   - 默认注册为延迟工具组 `art`（`art_draw` / `art_gacha` / `art_asset` / `art_finish`），Layer 0 仅占 1 行摘要、Eager 工具列表与顺序 100% 恒定（追加式挂载，保住上游 Prompt KV Cache）；
@@ -137,8 +141,11 @@ seed/
 | [internal/memory/](file:///home/asumi/snowball/internal/memory/store.go) | `Seed` Markdown 读写与快照守卫、`state.db`、内存向量双池检索、表情包选图、Wake/KV/Epoch 存储 |
 | [internal/jargon/](file:///home/asumi/snowball/internal/jargon/store.go) | 群黑话零 LLM 机械匹配（`store.go`）与 Epoch 异步挖掘（`miner.go`） |
 | [internal/core/](file:///home/asumi/snowball/internal/core/engine.go) | `Event`、`ToolRegistry`、Prefix-Safe 上下文、微切片日记与凌晨整理、`RhythmGuard`、`MidTurn`、`Runtime`、`MaidPool` |
-| [internal/tools/builtin.go](file:///home/asumi/snowball/internal/tools/builtin.go) | 核心内置工具：`send_message`、`search_diary`、`memory_*`、`schedule_wake`/`cancel_wake`、`qq_poke`、`delegate_to_maid`/`stop_maid`、`load_tools`、`vision::capture_frame` |
+| [internal/tools/builtin.go](file:///home/asumi/snowball/internal/tools/builtin.go) | 核心内置工具：`send_message`、`send_master_private`、`search_diary`、`memory_*`、`schedule_wake`/`cancel_wake`、`qq_poke`、`qq_action`、`web_search`/`web_fetch`/`read_document`、`delegate_to_maid`/`stop_maid`、`load_tools`、`vision::capture_frame` |
+| [internal/tools/web.go](file:///home/asumi/snowball/internal/tools/web.go) | 实时联网搜索（Tavily / SearXNG / DDG 降级与并发批量查）与网页/GitHub 快速抓取 |
+| [internal/tools/document.go](file:///home/asumi/snowball/internal/tools/document.go) | 本地/群文件直读（Poppler PDF + 纯 Go DOCX/XLSX/PPTX/HTML/文本分页） |
 | [internal/channel/napcat/adapter.go](file:///home/asumi/snowball/internal/channel/napcat/adapter.go) | OneBot v11 WS 断线重连、4 层合并转发展开、多气泡与 `sub_type=1` 表情包发送、0-LLM 快捷指令 |
+| [internal/channel/napcat/card_render.go](file:///home/asumi/snowball/internal/channel/napcat/card_render.go) | Yuki 专属「初雪手账」Markdown 卡片渲染（`chroma/v2` 高亮 + 20px 舒适字号）与合并转发切分 |
 | [internal/mcp/client.go](file:///home/asumi/snowball/internal/mcp/client.go) | stdio / HTTP MCP 客户端与延迟工具组桥接 |
 | [sidecars/embed_onnx/server.py](file:///home/asumi/snowball/sidecars/embed_onnx/server.py) | 零 PyTorch 本地无损 FP32 ONNX Embedding 服务（`127.0.0.1:18781`） |
 | [scripts/migrate_from_yuki.py](file:///home/asumi/snowball/scripts/migrate_from_yuki.py) | 只读无损迁移旧 Yuki 日记/向量/表情包/黑话/小本本/群开关 |

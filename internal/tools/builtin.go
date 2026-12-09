@@ -53,6 +53,9 @@ func RegisterBuiltinWithArtPool(e *core.Engine, artPool *art.JobPool) {
 	e.Tools.Register(&cancelWakeTool{})
 	e.Tools.Register(&qqPokeTool{})
 	e.Tools.Register(&qqActionTool{})
+	e.Tools.Register(&webSearchTool{})
+	e.Tools.Register(&webFetchTool{})
+	e.Tools.Register(&readDocumentTool{})
 	if e.Maid != nil {
 		e.Tools.Register(&delegateMaidTool{})
 		e.Tools.Register(&stopMaidTool{})

@@ -42,4 +42,9 @@
   - 新增轻量跨轮软聚焦 [internal/core/focus.go](file:///home/asumi/snowball/internal/core/focus.go)（`SoftFocusManager`）与 `Event.HistorySummary`：Layer 0 静态前缀与 Eager 工具序列 100% 恒定保 KV Cache；长指南仅在首次进入 `art`/`browser` 时一次性投喂，连续 `/抽图` 或多轮改图免重复灌入 900 tokens 指南（仅附 ~45 tokens 一行提示），且绝不写入 Layer 1 `state.db::events`；调 `art_finish` 或连续 4 轮闲置自动退场；`llm.max_tool_steps` 放宽至 `15`。
 - **跨会话交接文档落盘（2026-12-09）**：
   - 新增 [docs/HANDOFF.md](file:///home/asumi/snowball/docs/HANDOFF.md)，完整整理 Yuki 与 Albedo 双参考仓库定位、机主偏好的设计语言与防烧钱铁律、已完成里程碑与运行态、以及下一阶段待优化点与候选路线图。
-- **当前状态**：三阶段 + 完整画图软聚焦升级已全部编译验证、提交并热重启上线；Snowball Go（`diaries=7122`、`stickers=66`、原生视觉 + 异步 `art` 画图软聚焦 + `browser` MCP）+ ONNX Sidecar 稳定在线。
+- **阶段四：联网感知、文档直读、Yuki「初雪手账」防刷屏卡片与群友点名必回修复（2026-12-09）**：
+  - **常驻联网与文档感知（Eager 并发安全工具）**：新增 [internal/tools/web.go](file:///home/asumi/snowball/internal/tools/web.go)（`web_search` 支持 Tavily 主引擎含快速摘要与 `news` 主题、最多 4 词并发批查、自动降级 SearXNG / DuckDuckGo；`web_fetch` 支持 GitHub 仓库元数据+README 并发快读、HTML 净化、`offset` 分页与 SPA 浏览器提示）与 [internal/tools/document.go](file:///home/asumi/snowball/internal/tools/document.go)（`read_document` 支持宿主机 `pdfinfo`/`pdftotext` 分页读 PDF、纯 Go 标准库解析 `.docx`/`.xlsx`/`.pptx`、HTML/Markdown/代码分页与密钥路径屏蔽）。
+  - **Yuki 专属「初雪手账」防刷屏卡片 + 可复制合并转发**：新增 [internal/channel/napcat/card_render.go](file:///home/asumi/snowball/internal/channel/napcat/card_render.go) 与 `adapter.go` 联动，采用浅冰蓝×樱粉明亮冬晨手账视觉（明显区隔月白深蓝夜空风格）、20px 舒适字号、`chroma/v2`（`yuki-frost` 配色）代码高亮、Playwright 自动回退系统 `/usr/bin/google-chrome` 独立无头渲染 2× PNG（绝不触碰机主 Chrome），紧跟 OneBot 合并转发供群友复制原文/代码；支持 `napcat.long_text_mode` 开关切换。
+  - **修复非主人群友叫 Yuki 误输出 `[SILENT]`**：定位线上日志（`18:35:52` `前前前世` 叫 `Yuki，扮演一只小猫咪` 已通过 `RhythmGuard` 唤醒但模型因沉默惯性输出 `[SILENT]`，且文字喊名字未回填 `AddressedToSelf` 影响搭档窗）；在 `runtime.go` / `context.go` / `engine.go` 中补齐别名点名回填 `AddressedToSelf`、Layer 2 真人点名明确提醒及单次防误沉默重催护栏。
+  - **验证与上线**：`go vet ./...` 0 警告，5 个核心包单测含 Playwright 真实 PNG 冒烟渲染（1.24s）全部通过，`CGO_ENABLED=0` 静态单文件重新编译并平滑重启上线（`diaries=7127`、Tavily 已写入 gitignored `config.yaml`）。
+- **当前状态**：M0–M3 + QQ 完整对话 + 异步画图软聚焦 + 浏览器 MCP + 联网/文档感知 + Yuki 初雪手账防刷屏卡片均已落地并稳定在线。
