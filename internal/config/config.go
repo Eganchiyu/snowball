@@ -21,13 +21,40 @@ type Config struct {
 	Timezone        string   `yaml:"timezone"`
 	CameraBridgeURL string   `yaml:"camera_bridge_url"` // optional host camera+screen bridge (e.g. http://127.0.0.1:8779)
 
-	Providers []ProviderConfig `yaml:"providers"`
-	LLM       LLMOptions       `yaml:"llm"`
-	Memory    MemoryConfig     `yaml:"memory"`
-	Epoch     EpochConfig      `yaml:"epoch"`
-	Rhythm    RhythmConfig     `yaml:"rhythm"`
-	Jargon    JargonConfig     `yaml:"jargon"`
-	NapCat    NapCatConfig     `yaml:"napcat"`
+	Providers []ProviderConfig  `yaml:"providers"`
+	LLM       LLMOptions        `yaml:"llm"`
+	Memory    MemoryConfig      `yaml:"memory"`
+	Epoch     EpochConfig       `yaml:"epoch"`
+	Rhythm    RhythmConfig      `yaml:"rhythm"`
+	Jargon    JargonConfig      `yaml:"jargon"`
+	Maid      MaidConfig        `yaml:"maid"`
+	MCP       []MCPServerConfig `yaml:"mcp"`
+	NapCat    NapCatConfig      `yaml:"napcat"`
+}
+
+// MaidConfig configures Snowball's dual-mode background maid pool (in-process subagent + host DSH CLI).
+type MaidConfig struct {
+	MaxConcurrent  int    `yaml:"max_concurrent"`
+	DefaultBackend string `yaml:"default_backend"` // "subagent" | "dsh"
+	DSHBin         string `yaml:"dsh_bin"`         // optional path to host dsh binary (e.g. /home/asumi/Yuki/deploy/dsh-runtime/node_modules/.bin/dsh)
+	DSHProfile     string `yaml:"dsh_profile"`     // e.g. "yuki-maid"
+	WorkspaceDir   string `yaml:"workspace_dir"`   // working directory for host dsh tasks
+	TimeoutSeconds int    `yaml:"timeout_seconds"` // hard timeout per task (default 480, max 600)
+	MaxSteps       int    `yaml:"max_steps"`       // max ReAct steps for subagent backend
+}
+
+// MCPServerConfig describes one external MCP sidecar (browser / phone / art_gacha / etc.).
+type MCPServerConfig struct {
+	Name    string            `yaml:"name"`
+	Summary string            `yaml:"summary"` // 1-line summary shown in Layer 0 when deferred
+	Command string            `yaml:"command"` // stdio transport command
+	Args    []string          `yaml:"args"`
+	Env     map[string]string `yaml:"env"`
+	URL     string            `yaml:"url"` // optional HTTP JSON-RPC endpoint
+	Headers map[string]string `yaml:"headers"`
+	Allow   []string          `yaml:"allow"`
+	Deny    []string          `yaml:"deny"`
+	Eager   bool              `yaml:"eager"` // false (default): lazy deferred group via load_tools
 }
 
 // ProviderConfig describes one ordered OpenAI-compatible LLM provider node in the failover queue.
@@ -163,6 +190,13 @@ func Default() *Config {
 			MaxInject:      6,
 			MaxInjectChars: 450,
 		},
+		Maid: MaidConfig{
+			MaxConcurrent:  3,
+			DefaultBackend: "subagent",
+			DSHProfile:     "yuki-maid",
+			TimeoutSeconds: 480,
+			MaxSteps:       15,
+		},
 		NapCat: NapCatConfig{
 			Enabled:         false,
 			WSURL:           "ws://127.0.0.1:3001",
@@ -284,6 +318,21 @@ func (c *Config) Normalize() {
 	}
 	if c.Jargon.MaxInjectChars <= 0 {
 		c.Jargon.MaxInjectChars = 450
+	}
+	if c.Maid.MaxConcurrent <= 0 {
+		c.Maid.MaxConcurrent = 3
+	}
+	if strings.TrimSpace(c.Maid.DefaultBackend) == "" {
+		c.Maid.DefaultBackend = "subagent"
+	}
+	if c.Maid.TimeoutSeconds <= 0 {
+		c.Maid.TimeoutSeconds = 480
+	}
+	if c.Maid.TimeoutSeconds > 600 {
+		c.Maid.TimeoutSeconds = 600
+	}
+	if c.Maid.MaxSteps <= 0 {
+		c.Maid.MaxSteps = 15
 	}
 	if c.NapCat.BubbleGapMs <= 0 {
 		c.NapCat.BubbleGapMs = 550

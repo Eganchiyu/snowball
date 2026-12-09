@@ -41,6 +41,7 @@ type Engine struct {
 	LLM    llm.Provider
 	Tools  *ToolRegistry
 	Sender Sender
+	Maid   *MaidPool
 
 	// Optional async callback invoked with clean dialogue text when Epoch archives diaries.
 	OnJargonMine func(chatID string, dialogueLines []string)

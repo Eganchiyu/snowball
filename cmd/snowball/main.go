@@ -17,6 +17,7 @@ import (
 	"snowball/internal/core"
 	"snowball/internal/jargon"
 	"snowball/internal/llm"
+	"snowball/internal/mcp"
 	"snowball/internal/memory"
 	"snowball/internal/tools"
 )
@@ -43,7 +44,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Println("Snowball CLI (M2)")
+	fmt.Println("Snowball CLI (v0.3)")
 	fmt.Println("  snowball run    [-config ./config.yaml]")
 	fmt.Println("  snowball chat   [-config ./config.yaml] [-seed ./seed] [-channel cli:master] [-thought]")
 	fmt.Println("  snowball stats  [-seed ./seed]")
@@ -178,7 +179,12 @@ func runChat(args []string) {
 	jm, _ := jargon.NewMatcher(st.DB())
 	llmClient := llm.NewClient(cfg.Providers, cfg.LLM)
 	eng := core.NewEngine(cfg, seed, st, jm, llmClient, &cliSender{name: cfg.Name})
+	eng.Maid = core.NewMaidPool(eng, func(ev core.Event) {
+		fmt.Printf("\n[后台小女仆汇报]\n%s\n%s> ", ev.Content, cfg.MasterName)
+	})
 	tools.RegisterBuiltin(eng)
+	mcpClients := mountMCPServers(context.Background(), cfg.MCP, eng.Tools, slog.Default())
+	defer closeMCPClients(mcpClients)
 
 	fmt.Printf("Snowball 终端试聊已启动 | 频道=%s | 线路=%s | 指令: /状态 /切换 [目标] /日记 /整理 /退出\n",
 		*channel, llmClient.ActiveSummary())
@@ -316,6 +322,7 @@ func runDaemon(args []string) {
 	}
 	guard := core.NewRhythmGuard(cfg, groupState)
 	rt := core.NewRuntime(eng, guard, logger)
+	eng.Maid = core.NewMaidPool(eng, rt.Submit)
 
 	var adapter *napcat.Adapter
 	if cfg.NapCat.Enabled {
@@ -326,6 +333,9 @@ func runDaemon(args []string) {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	mcpClients := mountMCPServers(ctx, cfg.MCP, eng.Tools, logger)
+	defer closeMCPClients(mcpClients)
 
 	diaries, vecs, _, _, _ := st.Stats()
 	logger.Info("snowball initialized",
@@ -348,6 +358,38 @@ func runDaemon(args []string) {
 		fatal(err)
 	}
 	logger.Info("snowball shutdown cleanly")
+}
+
+func mountMCPServers(ctx context.Context, servers []config.MCPServerConfig, reg *core.ToolRegistry, logger *slog.Logger) []*mcp.Client {
+	var clients []*mcp.Client
+	for _, sc := range servers {
+		if strings.TrimSpace(sc.Name) == "" {
+			continue
+		}
+		cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		client, err := mcp.Connect(cctx, sc)
+		if err != nil {
+			cancel()
+			logger.Warn("mcp server unavailable (skipped)", "name", sc.Name, "err", err)
+			continue
+		}
+		n, err := client.RegisterTools(cctx, reg)
+		cancel()
+		if err != nil {
+			logger.Warn("mcp tools/list failed (skipped)", "name", sc.Name, "err", err)
+			_ = client.Close()
+			continue
+		}
+		logger.Info("mcp server mounted", "name", sc.Name, "tools", n, "eager", sc.Eager)
+		clients = append(clients, client)
+	}
+	return clients
+}
+
+func closeMCPClients(clients []*mcp.Client) {
+	for _, c := range clients {
+		_ = c.Close()
+	}
 }
 
 func fatal(err error) {

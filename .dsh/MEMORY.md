@@ -20,11 +20,9 @@
 - `export PATH="/home/asumi/.local/go/bin:$PATH" && go vet ./... && go test -v ./... && CGO_ENABLED=0 go build -o bin/snowball ./cmd/snowball`
 - **M0 已完成（`b5375f0`，2026-12-09）**：Go 1.24.13 安装、仓库骨架、`internal/memory` 双池检索、7,116 条日记与黑话/小本本无损迁移、无损 FP32 ONNX 导出与 37–47ms 真实检索验证。
 - **M1 已完成（`b5375f0` -> `b5d17c5`，2026-12-09）**：多 Provider 故障转移客户端、Prefix-Safe 三层上下文、水位线微切片写日记、凌晨静默整理、零 LLM 群黑话匹配与 `snowball chat`。
-- **M2 已完成（2026-12-09）**：
-  - `seed/SOUL.md` & `scripts/migrate_from_yuki.py`：一字不差迁入原版 Yuki `core/prompts.py::get_base_setting()` 核心人格与表达边界。
-  - `internal/core/rhythm_guard.go`：`RhythmGuard` 融合 Yuki 精力值 + 生物钟 + 话题激素（`rag_interest`）+ 主人偏爱与 Albedo 双态防刷屏（群开关默认休眠、搭档隔离与追问上限、纯表情包/`@别人`/Bot 防套娃/闭麦、`/查询` 一行状态简报）。
-  - `internal/core/{midturn,runtime}.go`：单写者统一事件循环、防抖聚合、`SplitBatchByMaster` 权限切片、`activeTurnInbox` 回合内续接、`CoalesceSameChannelMessages`、30s Ticker 驱动自唤醒与每日凌晨定时静默整理。
-  - `internal/jargon/miner.go`：随 Epoch 写日记异步触发的并发受限后台群黑话挖掘器（绝不学 `style_habits`）。
-  - `internal/channel/napcat/adapter.go`：OneBot v11 WS 适配器（断线重连、群/私聊消息与戳一戳、4 层合并转发展开、多气泡节奏发送、表情包抽样、0-LLM 快捷指令 `/开启 /关闭 /切换 /查询 /刷新 /日记 /整理`）。
-  - `internal/tools/builtin.go` & `cmd/snowball/main.go`：新增 `schedule_wake`/`cancel_wake`/`qq_poke` 与延迟加载工具组 `vision::capture_frame`（直连宿主机 8779 桥接，硬守群禁发原图），并支持 `snowball run` 常驻启动。
-- **下一步（M3）**：后台隔离分身 `spawn_task` + 标准 MCP 客户端（stdio/HTTP）将现有 Python 外设（`browser` / `phone` / `art_gacha`）作为极薄 MCP Sidecar 按需懒加载挂载。
+- **M2 已完成（`6c0cb75`，2026-12-09）**：原版 Yuki 人格无损迁入 `seed/SOUL.md`、`RhythmGuard`（精力×生物钟×话题激素×双态防刷屏）、单写者 `Runtime` + `activeTurnInbox`、后台黑话挖掘器 `jargon.Miner`、NapCat OneBot v11 WS 适配器、`schedule_wake`/`qq_poke`/`vision::capture_frame` 与 `snowball run`。
+- **M3 已完成（2026-12-09）**：
+  - `internal/core/maid.go`：双模后台小女仆池 `MaidPool`——保留会话内 `#1/#2` 编号并行执行、Layer 2 在跑进度注入、`stop_maid` 硬取消（`cancel()` + 进程组 `SIGKILL`，取消后绝不回报），并支持 `subagent`（内置 Go 隔离 ReAct 分身，剥离发消息/递归派单）与 `dsh`（宿主机直连 `dsh` CLI，彻底告别旧版容器文件 IPC `maid_runner.py`）。
+  - `internal/mcp/client.go`：标准 MCP JSON-RPC 2.0 客户端（stdio 子进程 + Streamable HTTP），默认注册为 `DeferredToolGroup`（平时 0 Schema 污染，`load_tools` 或 `delegate_to_maid(tool_groups=[...])` 按需挂载），支持文本与 base64 图片多模态回传。
+  - `internal/tools/builtin.go` & `cmd/snowball/main.go`：注册 `delegate_to_maid`/`stop_maid` 并在 `run`/`chat` 自动挂载配置的 MCP 服务。
+- **里程碑全线收官（M0–M3）**：`go vet ./...` 0 警告、`go test ./...` 10/10 全绿、`CGO_ENABLED=0` 静态单文件 `bin/snowball`（11 MB）；后续可按需接入具体外设 MCP Sidecar（browser/phone/art_gacha）或填好 `config.yaml` 启动试聊/上线。

@@ -66,6 +66,27 @@ jargon:
   max_inject: 6
   max_inject_chars: 450
 
+# 双模后台小女仆（#1/#2 并行编号、随时 stop_maid 强制叫停）
+maid:
+  max_concurrent: 3
+  # "subagent": 内置 Go 轻量分身；"dsh": 直连宿主机 dsh CLI（零文件 IPC）
+  default_backend: "subagent"
+  dsh_bin: "/home/asumi/Yuki/deploy/dsh-runtime/node_modules/.bin/dsh"
+  dsh_profile: "yuki-maid"
+  workspace_dir: "/home/asumi/snowball/workspace"
+  timeout_seconds: 480
+  max_steps: 15
+
+# 可选外部 MCP Sidecar（默认 eager=false 延迟懒加载，平时 0 Schema 污染）
+mcp: []
+  # - name: "browser"
+  #   summary: "控制宿主机 Chrome 浏览网页与截图"
+  #   command: "/home/asumi/miniconda3/envs/yuki/bin/python"
+  #   args: ["/path/to/browser_mcp.py"]
+  # - name: "phone"
+  #   summary: "ADB 操控连接电脑的手机"
+  #   url: "http://127.0.0.1:18802/mcp"
+
 napcat:
   enabled: true
   ws_url: "ws://127.0.0.1:3001"

@@ -30,6 +30,8 @@ func RegisterBuiltin(e *core.Engine) {
 	e.Tools.Register(&scheduleWakeTool{})
 	e.Tools.Register(&cancelWakeTool{})
 	e.Tools.Register(&qqPokeTool{})
+	e.Tools.Register(&delegateMaidTool{})
+	e.Tools.Register(&stopMaidTool{})
 	e.Tools.Register(&loadToolsTool{})
 	if strings.TrimSpace(e.Config.CameraBridgeURL) != "" {
 		e.Tools.RegisterDeferred("vision", "瞄一眼哥哥宿舍桌面外置摄像头与电脑当前画面（仅自己看，严禁发群原图）", &captureFrameTool{})
@@ -458,6 +460,99 @@ func isLikelyBase64(s string) bool {
 	}
 	_, err := base64.StdEncoding.DecodeString(s[:64])
 	return err == nil
+}
+
+type delegateMaidTool struct{}
+
+func (*delegateMaidTool) ConcurrentSafe() bool { return false }
+
+func (*delegateMaidTool) Definition() llm.ToolDefinition {
+	return llm.ToolDefinition{
+		Type: "function",
+		Function: llm.FunctionDefinition{
+			Name:        "delegate_to_maid",
+			Description: "把耗时重活派给后台小女仆并行异步处理（自动编号 #1 #2，不阻塞当前聊天，完成后自动汇报）。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"goal":        map[string]any{"type": "string", "description": "清晰的任务目标。"},
+					"context":     map[string]any{"type": "string", "description": "可选：补充背景信息。"},
+					"backend":     map[string]any{"type": "string", "enum": []string{"auto", "subagent", "dsh"}, "description": "执行后端：subagent（轻量工具分身）或 dsh（宿主机工程重活）。"},
+					"tool_groups": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：为 subagent 预挂载的扩展工具组名。"},
+				},
+				"required": []string{"goal"},
+			},
+		},
+	}
+}
+
+func (*delegateMaidTool) Execute(_ context.Context, tc *core.TurnContext, rawArgs json.RawMessage) core.ToolResult {
+	if tc.Engine.Maid == nil {
+		return core.ToolResult{Output: "后台小女仆池未初始化。", IsError: true}
+	}
+	var args struct {
+		Goal       string   `json:"goal"`
+		Context    string   `json:"context"`
+		Backend    string   `json:"backend"`
+		ToolGroups []string `json:"tool_groups"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return core.ToolResult{Output: "参数解析失败: " + err.Error(), IsError: true}
+	}
+	task, err := tc.Engine.Maid.Dispatch(core.MaidRequest{
+		Channel:    tc.Channel,
+		ActorName:  tc.ActorName,
+		ActorID:    tc.ActorID,
+		IsMaster:   tc.IsMaster,
+		Goal:       args.Goal,
+		Context:    args.Context,
+		Backend:    args.Backend,
+		ToolGroups: args.ToolGroups,
+	})
+	if err != nil {
+		return core.ToolResult{Output: "派发失败: " + err.Error(), IsError: true}
+	}
+	tc.ToolFoldNotes = append(tc.ToolFoldNotes, fmt.Sprintf("[已派小女仆 #%d(%s) 处理：%s]", task.Seq, task.Backend, args.Goal))
+	return core.ToolResult{
+		Output: fmt.Sprintf("已派发小女仆 #%d（后端：%s），后台并行执行中，完成后会自动汇报。", task.Seq, task.Backend),
+	}
+}
+
+type stopMaidTool struct{}
+
+func (*stopMaidTool) ConcurrentSafe() bool { return false }
+
+func (*stopMaidTool) Definition() llm.ToolDefinition {
+	return llm.ToolDefinition{
+		Type: "function",
+		Function: llm.FunctionDefinition{
+			Name:        "stop_maid",
+			Description: "强制叫停当前会话正在跑的小女仆任务（不传参数=全停；传 task_id 或 keyword 精准停止；叫停后不会再汇报）。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"task_id": map[string]any{"type": "integer", "description": "可选：小女仆编号（如 1、2）。"},
+					"keyword": map[string]any{"type": "string", "description": "可选：任务关键词匹配。"},
+				},
+			},
+		},
+	}
+}
+
+func (*stopMaidTool) Execute(_ context.Context, tc *core.TurnContext, rawArgs json.RawMessage) core.ToolResult {
+	if tc.Engine.Maid == nil {
+		return core.ToolResult{Output: "后台小女仆池未初始化。", IsError: true}
+	}
+	var args struct {
+		TaskID  int    `json:"task_id"`
+		Keyword string `json:"keyword"`
+	}
+	_ = json.Unmarshal(rawArgs, &args)
+	stopped := tc.Engine.Maid.Stop(tc.Channel, args.TaskID, args.Keyword)
+	if len(stopped) == 0 {
+		return core.ToolResult{Output: "当前会话没有匹配的在跑小女仆任务。"}
+	}
+	return core.ToolResult{Output: "已强制叫停：" + strings.Join(stopped, "、")}
 }
 
 type loadToolsTool struct{}

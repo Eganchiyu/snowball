@@ -14,4 +14,8 @@
   - 将原版 Yuki `core/prompts.py::get_base_setting()` 完整人格原文无损迁入 `seed/SOUL.md` 及迁移脚本。
   - 实现 `RhythmGuard`（精力值 × 生物钟 × `rag_interest` 话题激素 × 主人偏爱 × 双态防刷屏）、`activeTurnInbox` 回合内续接、`Runtime` 单写者事件循环与防抖/合批/自唤醒/凌晨整理 Ticker、后台群黑话挖掘器 `jargon.Miner`、NapCat OneBot v11 WS 适配器（含 4 层合并转发展开、多气泡与表情包发送、0-LLM 快捷指令）、`schedule_wake`/`cancel_wake`/`qq_poke` 与 `vision::capture_frame`（直连 8779），新增 `snowball run` 常驻入口。
   - 验证：`go vet ./...` 0 警告，`go test -v ./...` 8/8 全部通过，`CGO_ENABLED=0` 静态单文件构建成功。
-- **当前状态**：M0–M2 已验收提交（已具备连接 NapCat 实战上线能力），准备进入 **M3（`spawn_task` 后台分身 + 标准 MCP 客户端接入 `browser`/`phone`/`art_gacha` 外设）**。
+- **M3 双模小女仆与标准 MCP 外设底座完成**：
+  - 实现 `internal/core/maid.go`（`MaidPool`：`#1/#2` 并行编号、Layer 2 进行中进度条、`stop_maid` 协程+进程组 `SIGKILL` 硬叫停且绝不回报，内置 `subagent` 轻量 ReAct 分身 + `dsh` 宿主机直连双后端，彻底省去旧版跨容器文件 IPC `maid_runner.py`）。
+  - 实现 `internal/mcp/client.go`（stdio + HTTP JSON-RPC 2.0 MCP 客户端，默认懒加载为 `DeferredToolGroup` 且支持多模态图片回传），完成 `delegate_to_maid` / `stop_maid` 工具与 `cmd/snowball` 启动/优雅退出集成。
+  - 验证：`go vet ./...` 0 警告，`go test ./...` 10/10 全绿，`CGO_ENABLED=0` 静态单文件 `bin/snowball`（11 MB）构建通过。
+- **当前状态**：M0–M3 全部验收提交，Snowball 核心已完整成型，待填入 `config.yaml` 进行实聊调优或挂载现有外设 MCP Sidecar。
