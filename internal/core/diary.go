@@ -35,8 +35,15 @@ func (e *Engine) ArchiveChannelDiaries(ctx context.Context, channel string, forc
 	if len(unarchived) == 0 {
 		return 0, nil
 	}
-	if !force && len(unarchived) < e.Config.Epoch.DiaryTriggerMessages {
-		return 0, nil
+	if !force {
+		if len(unarchived) < e.Config.Epoch.DiaryTriggerMessages {
+			return 0, nil
+		}
+		minGap := time.Duration(e.Config.Epoch.MinDiaryIntervalMinutes) * time.Minute
+		hardCap := e.Config.Epoch.HardTriggerMessages
+		if minGap > 0 && !ep.UpdatedAt.IsZero() && time.Since(ep.UpdatedAt) < minGap && (hardCap <= 0 || len(unarchived) < hardCap) {
+			return 0, nil
+		}
 	}
 
 	segments := splitByTimeGap(unarchived, time.Duration(e.Config.Epoch.TimeSplitHours)*time.Hour)
@@ -131,12 +138,12 @@ func (e *Engine) generateMicroDiaries(ctx context.Context, seg []memory.HistoryE
 	if sys == "" {
 		sys = fmt.Sprintf("你是 %s。", e.Config.Name)
 	}
-	userPrompt := fmt.Sprintf(`请以 %s 的第一人称口吻，将下面这段真实对话整理成 **1~3 则** 主题清晰的短日记，只输出纯 JSON 数组（不要 Markdown 代码块）。
+	userPrompt := fmt.Sprintf(`请以 %s 的第一人称口吻，将下面这段真实对话整理成 **1~2 则**（仅当确实存在多个完全无关的大话题时最多 3 则）有温度、有细节的日记，只输出纯 JSON 数组（不要 Markdown 代码块）。
 
 规则：
-1. **一件事一则短记**：不同话题必须拆开，每则聚焦 1 个核心事件/情绪（80~150 字）；纯水聊或无信息量刷屏直接略过，可返回 []。
-2. **禁止空泛套话**：严禁以「今天群里好热闹呀」「好开心呀」等模板句开头，直接写人物、起因、关键细节/原话梗和你的真实小情绪。
-3. **保留温度**：保持 %s 自然可爱的日记手感，但信息密度要高，方便以后自己翻阅回忆。
+1. **按主线聚拢，不强行切碎**：同围绕一条主线或相近氛围的内容合并成 1 则，每则 **150~260 字**；不同无关大话题再拆开。纯水聊或无信息量刷屏直接略过，可返回 []。
+2. **禁止空泛套话**：严禁以「今天群里好热闹呀」「好开心呀」等模板句开头，直接写人物、前因后果、关键原话梗与你的真实小情绪。
+3. **保留温度与参考价值**：像 %s 真正写给自己以后翻看的私人日记一样，既有细腻少女心，也把值得记住的事写清楚。
 
 JSON 格式：
 [
@@ -144,19 +151,19 @@ JSON 格式：
     "title": "6~16字具体小标题",
     "people": ["涉及的人物昵称"],
     "mood": "2~6字心情词",
-    "entry": "80~150字第一人称日记正文，不换行、不带日期前缀"
+    "entry": "150~260字第一人称日记正文，不换行、不带日期前缀"
   }
 ]
 
 以下是对话记录：
 %s`, e.Config.Name, e.Config.Name, transcript.String())
 
-	temp := 0.4
+	temp := 0.45
 	resp, err := e.LLM.Chat(ctx, llm.ChatRequest{
 		SystemPrompt: sys,
 		Messages:     []llm.Message{{Role: "user", Content: userPrompt}},
 		Temperature:  &temp,
-		MaxTokens:    1200,
+		MaxTokens:    1600,
 	})
 	if err != nil {
 		return nil, err

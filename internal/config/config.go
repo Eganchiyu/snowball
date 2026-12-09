@@ -87,9 +87,11 @@ type MemoryConfig struct {
 
 // EpochConfig controls KV-cache-friendly frozen history epochs & micro-sliced diary archival.
 type EpochConfig struct {
-	DiaryTriggerMessages int `yaml:"diary_trigger_messages"` // archive when clean messages in epoch >= N
-	KeepAfterArchive     int `yaml:"keep_after_archive"`     // keep latest K clean messages in new epoch
-	TimeSplitHours       int `yaml:"time_split_hours"`       // split diary batches across quiet gaps > H hours
+	DiaryTriggerMessages    int `yaml:"diary_trigger_messages"`     // archive when unarchived messages >= N (and cooldown met)
+	HardTriggerMessages     int `yaml:"hard_trigger_messages"`      // archive immediately once unarchived messages >= M (caps context length)
+	MinDiaryIntervalMinutes int `yaml:"min_diary_interval_minutes"` // min cooldown between automatic diary writes
+	KeepAfterArchive        int `yaml:"keep_after_archive"`         // keep latest K clean messages in new epoch
+	TimeSplitHours          int `yaml:"time_split_hours"`           // split diary batches across quiet gaps > H hours
 }
 
 // RhythmConfig blends Yuki's organic energy/hormone model with Albedo's anti-spam attention guard.
@@ -162,9 +164,11 @@ func Default() *Config {
 			ConsolidateHour: 3,
 		},
 		Epoch: EpochConfig{
-			DiaryTriggerMessages: 30,
-			KeepAfterArchive:     8,
-			TimeSplitHours:       4,
+			DiaryTriggerMessages:    60,
+			HardTriggerMessages:     120,
+			MinDiaryIntervalMinutes: 30,
+			KeepAfterArchive:        10,
+			TimeSplitHours:          4,
 		},
 		Rhythm: RhythmConfig{
 			GroupDebounceMs:          30000,
@@ -262,10 +266,16 @@ func (c *Config) Normalize() {
 		c.Memory.RecallTopK = 5
 	}
 	if c.Epoch.DiaryTriggerMessages <= 0 {
-		c.Epoch.DiaryTriggerMessages = 30
+		c.Epoch.DiaryTriggerMessages = 60
+	}
+	if c.Epoch.HardTriggerMessages <= 0 {
+		c.Epoch.HardTriggerMessages = c.Epoch.DiaryTriggerMessages * 2
+	}
+	if c.Epoch.MinDiaryIntervalMinutes < 0 {
+		c.Epoch.MinDiaryIntervalMinutes = 0
 	}
 	if c.Epoch.KeepAfterArchive <= 0 {
-		c.Epoch.KeepAfterArchive = 8
+		c.Epoch.KeepAfterArchive = 10
 	}
 	if c.Epoch.TimeSplitHours <= 0 {
 		c.Epoch.TimeSplitHours = 4

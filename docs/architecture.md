@@ -90,8 +90,9 @@ seed/
 
 ### 4.2 水位线微切片日记与凌晨静默整理（`internal/core/diary.go`）
 - **严格增量水位线**：仅总结 `seq > channel_epochs.last_diary_event_seq` 的新消息，彻底消除旧版重复复读。
+- **双门控低频触发**：非手动触发时需同时满足「未归档消息 ≥ 60 条」且「距上次写日记 ≥ 30 分钟」（极端刷屏达 120 条硬上限时提前收口防爆上下文）；归档后 Epoch 推进保留最近 10 条。
 - **自然时段切分**：相邻消息间隔超 4 小时自动分段，日记标题精确标注起止时间（如 `2026-12-09 17:12–17:18`）。
-- **一件事一则短记**：输出 1~3 则 80~150 字结构化 JSON（`title` / `people` / `mood` / `entry`），禁用空泛套话，极大提高单条向量纯度与召回精准度。
+- **按主线聚拢微切片**：输出 1~2 则（多无关大话题最多 3 则）、每则 150~260 字结构化 JSON（`title` / `people` / `mood` / `entry`），禁用空泛套话，兼顾日记厚度与向量纯度。
 - **每日凌晨静默整理（`consolidate_hour: 3`）**：只审阅过去 24h 新写的日记（极省 token），工具白名单严格锁定 `memory_list`/`memory_read`/`memory_write`（硬排除 `send_message`），按需沉淀到 `memory/groups/*.md`、`memory/people/*.md`、`NOTEBOOK.md` 与 `ongoing.md`。
 
 ---

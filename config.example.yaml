@@ -35,9 +35,11 @@ memory:
   consolidate_hour: 3
 
 epoch:
-  # 冻结历史水位线：每满 30 条未归档对话触发一次微切片写日记，并推进 Epoch 保留最近 8 条
-  diary_trigger_messages: 30
-  keep_after_archive: 8
+  # 冻结历史水位线：未归档对话 >= 60 条且距上次写日记 >= 30 分钟时触发（刷屏达 120 条硬上限直接触发），归档后保留最近 10 条
+  diary_trigger_messages: 60
+  hard_trigger_messages: 120
+  min_diary_interval_minutes: 30
+  keep_after_archive: 10
   time_split_hours: 4
 
 # Yuki 精力值 × 生物钟 × 话题激素 × Albedo 防刷屏融合节律
