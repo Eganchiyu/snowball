@@ -330,6 +330,7 @@ func (a *Adapter) Send(ctx context.Context, msg core.OutboundMessage) error {
 			segs = append([]map[string]any{{"type": "reply", "data": map[string]any{"id": msg.ReplyTo}}}, segs...)
 		}
 		if err := a.sendSegments(ctx, msg.Channel, segs); err != nil {
+			a.logger.Error("[SEND] failed", "ch", msg.Channel, "err", err)
 			return err
 		}
 	}
@@ -402,6 +403,7 @@ func (a *Adapter) tryHandleCommand(ctx context.Context, channel, gid string, isG
 
 	switch head {
 	case "/查询", "/状态", "/status":
+		a.logger.Info("[CMD]", "ch", channel, "cmd", head, "master", isMaster)
 		line := a.runtime.Guard.StatusLine(channel, isMaster, a.llm.ActiveSummary(), a.runtime.Uptime(), time.Now())
 		_ = a.SendText(ctx, channel, line)
 		return true
@@ -409,6 +411,7 @@ func (a *Adapter) tryHandleCommand(ctx context.Context, channel, gid string, isG
 		if !isGroup || !isMaster {
 			return false
 		}
+		a.logger.Info("[CMD] group on", "ch", channel)
 		updated := a.runtime.Guard.SetGroupActive(gid, true)
 		_ = a.runtime.Engine.Store.SaveGroupState(updated)
 		_ = a.SendText(ctx, channel, "Yuki 醒过来啦～本群应答已开启。")
@@ -417,6 +420,7 @@ func (a *Adapter) tryHandleCommand(ctx context.Context, channel, gid string, isG
 		if !isGroup || !isMaster {
 			return false
 		}
+		a.logger.Info("[CMD] group off", "ch", channel)
 		updated := a.runtime.Guard.SetGroupActive(gid, false)
 		_ = a.runtime.Engine.Store.SaveGroupState(updated)
 		a.runtime.CancelPending(channel)

@@ -8,6 +8,8 @@
 /seed/
 /models/
 /data/
+/logs/
+/workspace/
 *.db
 *.db-shm
 *.db-wal

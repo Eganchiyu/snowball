@@ -46,7 +46,9 @@ func (e *Engine) BuildStaticSystemPrompt(channel string) string {
 	env.WriteString("# 运行约定\n")
 	env.WriteString("- 对外说话必须调用 `send_message`（可拆多气泡，可按情绪附带 `meme`）；直接输出的普通正文仅作内心思考与布局，不会发给任何人。\n")
 	env.WriteString("- 觉得群里闲聊不需要接话时，不调用 `send_message` 即静默旁听。\n")
-	env.WriteString("- 遇到耗时重活（写代码、查资料、多步操作）可先随口应一声，再调 `delegate_to_maid` 派后台小女仆并行去做（自动编号 #1 #2，完成后自动汇报，随时可用 `stop_maid` 叫停），不阻塞当前聊天。\n")
+	if e.Maid != nil {
+		env.WriteString("- 遇到耗时重活（写代码、查资料、多步操作）可先随口应一声，再调 `delegate_to_maid` 派后台小女仆并行去做（自动编号 #1 #2，完成后自动汇报，随时可用 `stop_maid` 叫停），不阻塞当前聊天。\n")
+	}
 	env.WriteString("- 如需回忆更早的往事，可调用 `search_diary`；只有真正珍贵且值得长期记住的新约定/心愿，才用 `memory_write` 更新 `NOTEBOOK.md` 或档案。")
 	if groups := e.Tools.DeferredGroups(); len(groups) > 0 {
 		env.WriteString("\n- 按需扩展工具包（需要时先调 `load_tools(groups=[...])` 挂载）：")

@@ -18,4 +18,7 @@
   - 实现 `internal/core/maid.go`（`MaidPool`：`#1/#2` 并行编号、Layer 2 进行中进度条、`stop_maid` 协程+进程组 `SIGKILL` 硬叫停且绝不回报，内置 `subagent` 轻量 ReAct 分身 + `dsh` 宿主机直连双后端，彻底省去旧版跨容器文件 IPC `maid_runner.py`）。
   - 实现 `internal/mcp/client.go`（stdio + HTTP JSON-RPC 2.0 MCP 客户端，默认懒加载为 `DeferredToolGroup` 且支持多模态图片回传），完成 `delegate_to_maid` / `stop_maid` 工具与 `cmd/snowball` 启动/优雅退出集成。
   - 验证：`go vet ./...` 0 警告，`go test ./...` 10/10 全绿，`CGO_ENABLED=0` 静态单文件 `bin/snowball`（11 MB）构建通过。
-- **当前状态**：M0–M3 全部验收提交，Snowball 核心已完整成型，待填入 `config.yaml` 进行实聊调优或挂载现有外设 MCP Sidecar。
+- **首次上线实战切换（DeepSeek + NapCat）**：
+  - 增强精简结构化日志落盘（`cmd/snowball/main.go` 支持 `-log ./logs/snowball.log` 双写，`[IN]` / `[GUARD]` / `[TURN]` / `[CMD]` / `[SEND]` 单行关键指标含精力、激素、召回分、KV Cache 命中率与气泡摘要）。
+  - 依据旧版 Yuki 配置生成本地隔离 `config.yaml`（DeepSeek `deepseek-chat`，暂不挂载外部 MCP/Maid/Camera 工具），停用 Docker Python `yuki` 容器，拉起零 PyTorch 本地无损 ONNX Sidecar (`127.0.0.1:18781`) 与原生 Go `bin/snowball run` 连接 NapCat (`ws://127.0.0.1:3001`) 供群聊实战检验。
+- **当前状态**：Snowball Go 已正式接管 NapCat 在线运行，日志落盘至 `~/snowball/logs/snowball.log`。

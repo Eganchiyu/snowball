@@ -30,9 +30,13 @@ func RegisterBuiltin(e *core.Engine) {
 	e.Tools.Register(&scheduleWakeTool{})
 	e.Tools.Register(&cancelWakeTool{})
 	e.Tools.Register(&qqPokeTool{})
-	e.Tools.Register(&delegateMaidTool{})
-	e.Tools.Register(&stopMaidTool{})
-	e.Tools.Register(&loadToolsTool{})
+	if e.Maid != nil {
+		e.Tools.Register(&delegateMaidTool{})
+		e.Tools.Register(&stopMaidTool{})
+	}
+	if len(e.Tools.DeferredGroups()) > 0 || strings.TrimSpace(e.Config.CameraBridgeURL) != "" || len(e.Config.MCP) > 0 {
+		e.Tools.Register(&loadToolsTool{})
+	}
 	if strings.TrimSpace(e.Config.CameraBridgeURL) != "" {
 		e.Tools.RegisterDeferred("vision", "瞄一眼哥哥宿舍桌面外置摄像头与电脑当前画面（仅自己看，严禁发群原图）", &captureFrameTool{})
 	}

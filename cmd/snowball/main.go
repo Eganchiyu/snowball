@@ -5,9 +5,11 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -272,9 +274,32 @@ func runChat(args []string) {
 func runDaemon(args []string) {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	cfgPath := fs.String("config", "./config.yaml", "path to config.yaml")
+	logPath := fs.String("log", "./logs/snowball.log", "path to persistent log file (empty for stdout only)")
 	_ = fs.Parse(args)
 
-	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	var logWriter io.Writer = os.Stdout
+	if p := strings.TrimSpace(*logPath); p != "" {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			fatal(err)
+		}
+		f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+		if err != nil {
+			fatal(err)
+		}
+		defer f.Close()
+		logWriter = io.MultiWriter(os.Stdout, f)
+	}
+	logger := slog.New(slog.NewTextHandler(logWriter, &slog.HandlerOptions{
+		Level: slog.LevelInfo,
+		ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+			if a.Key == slog.TimeKey {
+				if t, ok := a.Value.Any().(time.Time); ok {
+					return slog.String("t", t.Format("01-02 15:04:05"))
+				}
+			}
+			return a
+		},
+	}))
 	cfg, err := config.Load(*cfgPath)
 	if err != nil {
 		fatal(err)
@@ -322,7 +347,9 @@ func runDaemon(args []string) {
 	}
 	guard := core.NewRhythmGuard(cfg, groupState)
 	rt := core.NewRuntime(eng, guard, logger)
-	eng.Maid = core.NewMaidPool(eng, rt.Submit)
+	if cfg.Maid.MaxConcurrent > 0 && cfg.Maid.DefaultBackend != "off" {
+		eng.Maid = core.NewMaidPool(eng, rt.Submit)
+	}
 
 	var adapter *napcat.Adapter
 	if cfg.NapCat.Enabled {

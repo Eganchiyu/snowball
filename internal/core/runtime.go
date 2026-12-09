@@ -196,6 +196,7 @@ func (r *Runtime) handleBatch(ctx context.Context, batch []Event) {
 	}
 
 	isGroupChat := strings.Contains(primary.Channel, ":group:") && (primary.Kind == "message" || primary.Kind == "poke")
+	preview := batchPreview(batch, 48)
 	var eval GuardEval
 	if isGroupChat && r.Guard != nil {
 		// Pre-check lightweight RAG semantic relevance so Yuki's TopicHormone reacts to familiar topics.
@@ -203,19 +204,38 @@ func (r *Runtime) handleBatch(ctx context.Context, batch []Event) {
 		eval = r.Guard.Evaluate(primary.Channel, batch, ragInterest, now)
 		if eval.Decision == DecisionStoreOnly {
 			r.persistSkippedBatch(batch)
-			r.Logger.Debug("group batch stored silently",
-				"channel", primary.Channel,
+			r.Logger.Info("[GUARD] skip",
+				"ch", primary.Channel,
+				"who", primary.Actor.Name,
 				"reason", eval.Reason,
-				"energy", fmt.Sprintf("%.1f", eval.Energy),
-				"hormone", fmt.Sprintf("%.1f", eval.Hormone),
+				"e", fmt.Sprintf("%.0f", eval.Energy),
+				"h", fmt.Sprintf("%.0f", eval.Hormone),
+				"rag", fmt.Sprintf("%.2f", ragInterest),
+				"msg", preview,
 			)
 			return
 		}
+		r.Logger.Info("[GUARD] wake",
+			"ch", primary.Channel,
+			"who", primary.Actor.Name,
+			"reason", eval.Reason,
+			"e", fmt.Sprintf("%.0f", eval.Energy),
+			"h", fmt.Sprintf("%.0f", eval.Hormone),
+			"rag", fmt.Sprintf("%.2f", ragInterest),
+			"msg", preview,
+		)
+	} else {
+		r.Logger.Info("[IN]",
+			"ch", primary.Channel,
+			"kind", primary.Kind,
+			"who", primary.Actor.Name,
+			"msg", preview,
+		)
 	}
 
 	rep, err := r.Engine.ProcessTurn(ctx, batch)
 	if err != nil {
-		r.Logger.Error("turn failed", "channel", primary.Channel, "err", err)
+		r.Logger.Error("[TURN] failed", "ch", primary.Channel, "err", err)
 		return
 	}
 
@@ -243,15 +263,42 @@ func (r *Runtime) handleBatch(ctx context.Context, batch []Event) {
 	if rep.PromptTokens > 0 {
 		hitRate = float64(rep.CachedTokens) * 100.0 / float64(rep.PromptTokens)
 	}
-	r.Logger.Info("turn complete",
-		"channel", primary.Channel,
-		"provider", rep.ProviderName,
-		"sent", len(rep.SentBubbles),
-		"recalled", rep.RecalledCount,
-		"prompt", rep.PromptTokens,
-		"cache_pct", fmt.Sprintf("%.1f%%", hitRate),
-		"elapsed", rep.Elapsed.Round(time.Millisecond),
-	)
+	sentPreview := truncateRunes(strings.Join(rep.SentBubbles, " | "), 80)
+	if sentPreview == "" && len(rep.SentMemes) > 0 {
+		sentPreview = "[meme:" + strings.Join(rep.SentMemes, ",") + "]"
+	}
+	attrs := []any{
+		"ch", primary.Channel,
+		"model", rep.Model,
+		"recall", fmt.Sprintf("%d(%.2f)", rep.RecalledCount, rep.TopRecallScore),
+		"tok", fmt.Sprintf("%d(hit:%d/%.0f%%)", rep.PromptTokens, rep.CachedTokens, hitRate),
+		"ms", rep.Elapsed.Milliseconds(),
+		"sent", sentPreview,
+	}
+	if len(rep.CalledTools) > 0 {
+		attrs = append(attrs, "tools", strings.Join(rep.CalledTools, ","))
+	}
+	if sentPreview == "" && rep.Thought != "" {
+		attrs = append(attrs, "silent_thought", truncateRunes(rep.Thought, 60))
+	}
+	if rep.ArchivedCount > 0 {
+		attrs = append(attrs, "archived_diaries", rep.ArchivedCount)
+	}
+	r.Logger.Info("[TURN] ok", attrs...)
+}
+
+func batchPreview(batch []Event, maxRunes int) string {
+	var parts []string
+	for _, ev := range batch {
+		s := strings.TrimSpace(ev.Content)
+		if s == "" && len(ev.Media) > 0 {
+			s = fmt.Sprintf("[%s]", ev.Media[0].Kind)
+		}
+		if s != "" {
+			parts = append(parts, s)
+		}
+	}
+	return truncateRunes(strings.Join(parts, " / "), maxRunes)
 }
 
 func (r *Runtime) probeRAGInterest(ctx context.Context, channel string, batch []Event) float64 {
