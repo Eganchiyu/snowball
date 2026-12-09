@@ -94,8 +94,9 @@ type EpochConfig struct {
 
 // RhythmConfig blends Yuki's organic energy/hormone model with Albedo's anti-spam attention guard.
 type RhythmConfig struct {
-	GroupDebounceMs        int     `yaml:"group_debounce_ms"`
-	PrivateDebounceMs      int     `yaml:"private_debounce_ms"`
+	GroupDebounceMs          int     `yaml:"group_debounce_ms"`
+	GroupAddressedDebounceMs int     `yaml:"group_addressed_debounce_ms"`
+	PrivateDebounceMs        int     `yaml:"private_debounce_ms"`
 	MaxEnergy              float64 `yaml:"max_energy"`
 	InitialEnergy          float64 `yaml:"initial_energy"`
 	MinActiveEnergy        float64 `yaml:"min_active_energy"`
@@ -166,8 +167,9 @@ func Default() *Config {
 			TimeSplitHours:       4,
 		},
 		Rhythm: RhythmConfig{
-			GroupDebounceMs:        2800,
-			PrivateDebounceMs:      1000,
+			GroupDebounceMs:          30000,
+			GroupAddressedDebounceMs: 1800,
+			PrivateDebounceMs:        1500,
 			MaxEnergy:              100,
 			InitialEnergy:          75,
 			MinActiveEnergy:        25,
@@ -267,6 +269,9 @@ func (c *Config) Normalize() {
 	}
 	if c.Epoch.TimeSplitHours <= 0 {
 		c.Epoch.TimeSplitHours = 4
+	}
+	if c.Rhythm.GroupAddressedDebounceMs <= 0 {
+		c.Rhythm.GroupAddressedDebounceMs = 1800
 	}
 	if c.Rhythm.MaxEnergy <= 0 {
 		c.Rhythm.MaxEnergy = 100

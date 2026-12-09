@@ -13,8 +13,9 @@ import (
 )
 
 type debounceBucket struct {
-	events []Event
-	timer  *time.Timer
+	events    []Event
+	timer     *time.Timer
+	addressed bool
 }
 
 // Runtime wraps Engine + RhythmGuard in a single-writer event loop with per-channel
@@ -73,14 +74,10 @@ func (r *Runtime) Submit(ev Event) {
 		return
 	}
 
-	delayMs := r.Engine.Config.Rhythm.GroupDebounceMs
-	if strings.Contains(ev.Channel, ":private:") {
-		delayMs = r.Engine.Config.Rhythm.PrivateDebounceMs
-	}
-	delay := time.Duration(delayMs) * time.Millisecond
-	if delay <= 0 {
-		r.enqueueBatch([]Event{ev})
-		return
+	isGroup := strings.Contains(ev.Channel, ":group:")
+	isAddressed := ev.AddressedToSelf
+	if isGroup && !isAddressed && r.Guard != nil {
+		isAddressed = r.Guard.mentionsAlias(strings.ToLower(ev.Content))
 	}
 
 	r.debMu.Lock()
@@ -90,8 +87,30 @@ func (r *Runtime) Submit(ev Event) {
 		r.pending[ev.Channel] = b
 	}
 	b.events = append(b.events, ev)
+	if isAddressed {
+		b.addressed = true
+	}
+
+	var delayMs int
+	if !isGroup {
+		delayMs = r.Engine.Config.Rhythm.PrivateDebounceMs
+	} else if b.addressed {
+		delayMs = r.Engine.Config.Rhythm.GroupAddressedDebounceMs
+	} else {
+		delayMs = r.Engine.Config.Rhythm.GroupDebounceMs
+	}
+	delay := time.Duration(delayMs) * time.Millisecond
 	if b.timer != nil {
 		b.timer.Stop()
+	}
+	if delay <= 0 {
+		delete(r.pending, ev.Channel)
+		evts := b.events
+		r.debMu.Unlock()
+		for _, sub := range SplitBatchByMaster(evts) {
+			r.enqueueBatch(sub)
+		}
+		return
 	}
 	ch := ev.Channel
 	b.timer = time.AfterFunc(delay, func() {

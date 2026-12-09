@@ -42,8 +42,10 @@ epoch:
 
 # Yuki 精力值 × 生物钟 × 话题激素 × Albedo 防刷屏融合节律
 rhythm:
-  group_debounce_ms: 2800
-  private_debounce_ms: 1000
+  # 普通群聊防抖 30s（攒一波一起看，与旧版 Yuki 节奏一致）；被 @ 或叫名字时 1.8s 快回
+  group_debounce_ms: 30000
+  group_addressed_debounce_ms: 1800
+  private_debounce_ms: 1500
   max_energy: 100
   initial_energy: 75
   min_active_energy: 25
