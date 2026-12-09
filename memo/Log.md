@@ -25,4 +25,7 @@
   - 修复 DeepSeek 连续 2 轮后忘记调 `send_message` 的 Few-Shot 模仿问题（`ce0d66b`）：Layer 1 冻结历史改用中性 `user` 时间轴观察记录 + `<thought>`/`[SILENT]` 协议与非静默正文兜底，实测 KV Cache 命中率稳定 `66%–83%`，已自动跑通首次 Epoch 微切片写日记（`7116 -> 7119`）。
   - 升级两档智能群防抖（`b586959`）：普通群聊 30s 攒批，被 `@`/叫名字 1.8s 快回；`state.db` 群开关收敛为仅保留 `1057020972` 开启。
   - 无损迁入旧版全部 66 张标注表情包（图片 + 情绪 + 768 维语义向量）与 `PickSticker` 语义+情绪去重选图器 + `base64://` NapCat 发送（`6320dce`）。
-- **当前状态**：Snowball Go（`diaries=7119`, `stickers=66`）+ 本地无损 ONNX Sidecar 正在在线运行，日志位于 `~/snowball/logs/snowball.log`。
+- **现态文档与日志复盘（2026-12-09）**：
+  - 复盘线上 `logs/snowball.log` 与自动生成的 6 则全新微切片日记（`diaries=7122`，零复读、零套话、带 `title`/`people`/`mood` 与精确时段，KV Cache 稳定 `64%–83%`）。
+  - 完善现态权威文档：[docs/architecture.md](file:///home/asumi/snowball/docs/architecture.md)、[docs/operations.md](file:///home/asumi/snowball/docs/operations.md) 及 [README.md](file:///home/asumi/snowball/README.md)。
+- **当前状态**：Snowball Go（`diaries=7122`, `stickers=66`）+ 本地无损 ONNX Sidecar 在线稳定运行，文档与代码现态完全对齐。

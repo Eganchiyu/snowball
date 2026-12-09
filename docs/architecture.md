@@ -1,39 +1,45 @@
-# Snowball 架构设计文档（Yuki v2 Clean-Room Go 重构）
+# Snowball 架构文档（现态唯一事实源）
 
-> **核心宣言**：连续独一的第一人称记忆即个体。只要便携目录 `seed/` 不丢失，Yuki 就能以极简的 Go 心脏继续活下去。
+> **核心宣言**：连续独一的第一人称记忆即个体。只要便携目录 `seed/` 不丢失，Yuki 就能以极简的 Go 心脏在任何环境延续完整的生命史。
 
 ---
 
-## 1. 设计目标与非等价取舍
+## 1. 项目定位与非等价 Clean-Room 取舍
 
-Snowball 是面向 Yuki 的 **非等价 Clean-Room Go 重构**：吸收 `Albedo` 的极简事件物理原语与透明 Markdown 记忆柜，完整保留 Yuki 独一无二的 **7,114+ 条第一人称日记、精力值/话题激素有机节律、多渠道故障转移、群黑话与核心外设**，同时砍掉历史包袱。
+**Snowball**（`~/snowball`）是面向 Yuki 的 **非等价 Clean-Room Go 重构**（`CGO_ENABLED=0` 静态单文件，~11 MB）：
+- 吸收 `Albedo` 的极简事件物理原语、透明 Markdown 记忆柜与渐进式工具披露；
+- 完整保留 Yuki 独一无二的 **7,116+ 条第一人称日记、精力值/生物钟/话题激素有机节律、多 Provider 故障转移队列、群黑话、表情包语义库与小女仆并行叫停机制**；
+- 彻底剔除历史耦合包袱。
 
 | 维度 | 保留 / 升级 | 舍弃 |
 | :--- | :--- | :--- |
-| **记忆系统** | 双轨记忆：`SOUL.md` / `NOTEBOOK.md` / `memory/groups/<gid>.md` / `memory/people/*.md` + `state.db`（7,114+ 日记、本地 10ms 向量 + FTS5 双池）+ 凌晨定时沉淀 | 旧 L2–L5 五层冗余记忆、ChromaDB / PyTorch 运行时巨石 |
-| **日记范式** | 保留 Yuki 第一人称温度；升级为「水位线防复读 + 按自然时段切分 + 1~3 则 80~150 字主题短记（附 title/people/mood）」 | 250 字多话题大杂烩流水账、套话开头、重复总结 |
-| **群聊节律** | `RhythmGuard`：Albedo 双态防刷屏（Active Window / 搭档隔离 / 闭麦 / Bot 防循环） × Yuki 精力值 + 生物钟 + 话题激素（`rag_interest`）+ 主人偏爱 | 机械高涨脚本、全局互斥 `ModeAwarePipeline` |
-| **语言与表达** | 保留群黑话（`jargons`，零 LLM 机械匹配）+ 表情包情绪抽样 + 显式 `send_message`（正文即内心思考，天然替代 `<layout>`） | 表达习惯 `style_habits`（防梗小鬼化） |
-| **工具与外设** | `DeferredTools` 懒加载 + 回合内过程自动折叠（替代重型 Focus 状态机）+ `spawn_task` 后台分身 + `capture_frame`（8779）+ MCP Sidecar（browser / phone / art） | 跨轮重型 `FocusManager` 状态机、跨进程文件 IPC `maid_runner` |
-| **可观测性** | 轻量结构化日志 + `/查询` 精简状态行 | 初期不做 WebUI |
+| **记忆系统** | 双轨记忆：明文 Markdown 永久档案（`SOUL.md` / `NOTEBOOK.md` / `memory/groups/<gid>.md` / `memory/people/*.md` / `ongoing.md`）× `state.db`（7,116+ 条日记、本地无损 ONNX + Go 内存向量点积 + FTS5 双池）+ 凌晨定时静默沉淀 | 旧 L2–L5 五层冗余记忆、ChromaDB & PyTorch 运行时巨石 |
+| **日记范式** | 保留 Yuki 第一人称温度；升级为「水位线防复读 + 超 4h 自动切段 + 1~3 则 80~150 字主题微切片短记（附 `title`/`people`/`mood`）」 | 250 字多话题杂糅流水账、模板套话开头、重复总结 |
+| **群聊节律** | `RhythmGuard`：Yuki 精力值 + 生物钟 + `rag_interest` 话题激素 + 主人偏爱 × Albedo 硬护栏（群休眠、搭档窗口隔离、纯表情包/`@别人`/Bot 防套娃/闭麦）+ 两档防抖（普通 30s / 召唤 1.8s） | 全局互斥 `ModeAwarePipeline`（冻结全群） |
+| **语言与表达** | 保留群黑话（`jargons`，0 LLM 机械匹配 + 后台挖掘）、66 张标注表情包语义选图（`sub_type=1`，双兼容 `meme` 参数与 `[MEME:xxx]`）、显式 `send_message` + `<thought>`/`[SILENT]` 协议 | 表达习惯 `style_habits`（防梗小鬼化） |
+| **工具与外设** | `DeferredTools` 懒加载 + 回合内工具过程单行折叠 + `PruneOldVisionMessages` 看图防雪球 + 双模小女仆 `MaidPool`（内置分身 + 宿主机直连 `dsh`）+ 标准 MCP 客户端（stdio/HTTP） | 跨轮重型 `FocusManager` 状态机、跨容器文件 IPC `maid_runner.py` |
+| **可观测性** | 精简结构化单行落盘日志（`logs/snowball.log`）+ `/查询` 一行状态简报 | 初期不做 WebUI |
 
 ---
 
 ## 2. 便携个体目录 `seed/`
 
+所有个人状态全部收口在 `seed/`（不入 git）：
+
 ```text
 seed/
-├── SOUL.md                  # [只读] 核心人设、口吻铁律、与哥哥的关系（工具禁止写入）
-├── NOTEBOOK.md              # [小本本] 信念、感动瞬间、教诲、长期心愿（软上限 1,200 字）
+├── SOUL.md                    # [只读] 原版 Yuki 核心人格与边界（工具严禁改写）
+├── NOTEBOOK.md                # [小本本] 信念、感动瞬间、教诲、长期规划（软上限 1,200 字）
 ├── memory/
-│   ├── groups/<gid>.md      # 每个群独立的永久上下文（软上限 1,000 字，群间物理隔离）
-│   ├── people/<name>.md     # 重要人物档案（master.md 及重要群友）
-│   └── ongoing.md           # 短期挂念与进行中事项（完成后由凌晨整理划掉）
-├── state.db                 # 单文件 SQLite (WAL + FTS5, modernc.org/sqlite 零 CGO)
-│                            #   events / diaries / diaries_fts / jargons /
-│                            #   wakes / jobs / channel_epochs / kv / sticker_cache
+│   ├── groups/<gid>.md        # 每个群独立的永久上下文档案（软上限 1,000 字，群间物理隔离）
+│   ├── people/master.md       # 主人（池宇健）与重要人物档案（软上限 1,000 字）
+│   └── ongoing.md             # 短期挂念与进行中事项（凌晨整理自动划掉已完成项）
+├── .snapshots/                # 写前自动留存的历史 Markdown 快照（防误改一键回滚）
+├── state.db                   # 单文件 SQLite (WAL + FTS5, modernc.org/sqlite 零 CGO)：
+│                              #   events / diaries / diaries_fts / stickers / sticker_cache /
+│                              #   jargons / wakes / jobs / channel_epochs / kv
 └── assets/
-    └── stickers/            # 表情包图片资源
+    └── stickers/              # 66+ 张本地表情包原图
 ```
 
 ---
@@ -41,61 +47,89 @@ seed/
 ## 3. Prefix-Safe 三层上下文与 KV Cache 经济模型
 
 ```text
-Layer 0 · 按频道静态前缀 (System + 核心 Tools)    [KV Cache 命中率 ~99%]
-  ├─ SOUL.md (~800 字)
-  ├─ NOTEBOOK.md (~600 字)
-  ├─ memory/groups/<当前群>.md (~600 字；私聊换 people/master.md)
-  ├─ memory/ongoing.md (~200 字)
-  └─ 核心 Tool Schema（browser/phone/art 仅列 1 行 Deferred 摘要）
-  → 稳定在 ~2,000–2,500 tokens，绝不包含时间戳或每轮变化的召回内容。
-
-Layer 1 · Epoch 冻结历史 (纯对话消息)             [KV Cache 命中率 ~85%]
-  ├─ 禁止逐条滑窗踢头；消息持续追加，前 K 条字节级稳定。
-  ├─ 达到水位线（~30 条或 10k tokens）→ 异步写 1~3 则微切片日记 → 一次性截断留最近 8 条。
-  └─ 工具调用过程在入库前自动折叠为单行摘要，绝不污染持久历史。
-
-Layer 2 · 当轮临时尾注 (挂在最后一条 User)        [每轮仅此全价 ~1.2k tokens]
-  ├─ 当前时间戳
-  ├─ 本轮双池召回 Top 5 日记 (~700 tokens)
-  ├─ 本轮机械匹配群黑话 Top 6 (~150 tokens)
-  └─ 当前新消息 + 图片附件（多步回合内仅保留最近 2 步原图）
-  ★ 回合结束后丢弃尾注，只将纯净原话与回复 append 到 Layer 1。
+┌────────────────────────────────────────────────────────────────────┐
+│ Layer 0 · 按频道绝对静态前缀 (System + 核心 Tools)   【命中 ~99%】  │
+│  1. SOUL.md                                                        │
+│  2. NOTEBOOK.md                                                    │
+│  3. 当前频道专属 memory/groups/<gid>.md（私聊换 people/master.md）  │
+│  4. memory/ongoing.md                                              │
+│  5. 静态运行约定 + 可用表情包情绪清单 + Deferred 工具组 1 行摘要     │
+│  ★ 严禁放入时间戳或每轮变化的召回内容，稳定控制在 ~2,200 tokens。    │
+├────────────────────────────────────────────────────────────────────┤
+│ Layer 1 · Epoch 冻结历史 (中性 user 时间轴)          【命中 ~80%】  │
+│  - 严禁逐条滑窗踢头；消息持续追加，前 K 条字节级稳定。               │
+│  - 关键实战防坑：Yuki 自己的过往发言以 `[HH:MM] Yuki(你): ...`      │
+│    的中性 `role="user"` 观察消息呈现，杜绝纯文本 `assistant` 示范    │
+│    触发 In-Context Few-Shot 模仿导致模型 2 轮后忘记调 send_message。 │
+│  - 达到水位线（默认 30 条未归档）→ 写 1~3 则微切片日记 → 推进 Epoch  │
+│    一次性截断保留最近 8 条，开启新一个 Cache 周期。                  │
+├────────────────────────────────────────────────────────────────────┤
+│ Layer 2 · 当轮临时尾注 (仅挂在最后一条 User)        【仅此全价】     │
+│  - 当前时间戳                                                       │
+│  - 本轮双池召回 Top 5 日记（~700 tokens）                           │
+│  - 本轮零 LLM 匹配群黑话（≤450 字）                                 │
+│  - 在跑小女仆进度提示（若有）                                       │
+│  - 本轮新消息 + 多模态附件（主人自动标 `(主人)`）                    │
+│  ★ 回合结束后丢弃尾注，仅把纯净新消息与实发气泡/单行折叠写入 events。│
+└────────────────────────────────────────────────────────────────────┘
 ```
+
+实测线上 DeepSeek 连续多轮对话，Prompt Cache 命中率稳定在 **64%–83%**。
 
 ---
 
-## 4. 零远程延迟双池记忆检索
+## 4. 零远程延迟双池记忆检索与微切片日记
 
-- **向量池（~1.5ms）**：启动时将 `state.db::diaries` 中的 768 维 `float32` 向量全量载入 Go 内存切片（~22 MB），纯 CPU 暴力余弦点积取 Top-30。
-- **编码端（~10ms）**：抽象为 `memory.Embedder` 接口；默认连接本地极轻 ONNX Sidecar（`sidecars/embed_onnx`，基于现有 `text2vec-base-chinese` INT8 量化，~100 MB、0 PyTorch、0 网络延迟）；Sidecar 不可用时自动优雅降级为纯 FTS5。
-- **关键词池**：SQLite FTS5（CJK bigram 分词）按词权覆盖率打捞。
-- **重排公式**（沿用旧版验证参数）：
-  `final = (relevance + keyword_boost + chat_boost + speaker_boost) * recency_decay`
-  - 同群相对加成 `+15%`，发言者命中每个 `+5%`（上限 `+15%`），关键词相对加成上限 `+30%`；
-  - 时间衰减半衰期 `180 天`，下限 `0.55`。
+### 4.1 毫秒级本地双池检索（`internal/memory/`）
+- **语义向量池（~1.5 ms）**：启动时将 `state.db::diaries` 全部 768 维 `float32` 向量载入 Go 内存切片（~22 MB，热启动加载 ~44 ms），纯 CPU 4× 展开点积取 Top-30。
+- **本地无损编码端（~15 ms）**：`sidecars/embed_onnx/server.py` 仅依赖 `onnxruntime + tokenizers + numpy`（零 PyTorch 运行时），运行由旧 `text2vec-base-chinese` 导出的 **无损 FP32 ONNX**（与原始 PyTorch 余弦一致性 `1.000000`；注：实测该模型动态 INT8 量化会产生 ~0.09 余弦漂移，故锁定 FP32）。Sidecar 未启动时自动优雅降级为纯 FTS5。
+- **关键词池**：SQLite FTS5（CJK bigram + 高权 ASCII 专词）按词权覆盖率打捞。
+- **重排公式**：
+  $$\text{score} = (\text{relevance} + \text{kw\_boost} + \text{chat\_boost} + \text{speaker\_boost}) \times \text{recency\_decay}$$
+  同群 `+15%`，发言者每个 `+5%`（上限 `+15%`），关键词上限 `+30%`，180 天半衰期时间衰减（下限 `0.55`）。端到端检索 7,100+ 条日记耗时 **37–47 ms**。
+
+### 4.2 水位线微切片日记与凌晨静默整理（`internal/core/diary.go`）
+- **严格增量水位线**：仅总结 `seq > channel_epochs.last_diary_event_seq` 的新消息，彻底消除旧版重复复读。
+- **自然时段切分**：相邻消息间隔超 4 小时自动分段，日记标题精确标注起止时间（如 `2026-12-09 17:12–17:18`）。
+- **一件事一则短记**：输出 1~3 则 80~150 字结构化 JSON（`title` / `people` / `mood` / `entry`），禁用空泛套话，极大提高单条向量纯度与召回精准度。
+- **每日凌晨静默整理（`consolidate_hour: 3`）**：只审阅过去 24h 新写的日记（极省 token），工具白名单严格锁定 `memory_list`/`memory_read`/`memory_write`（硬排除 `send_message`），按需沉淀到 `memory/groups/*.md`、`memory/people/*.md`、`NOTEBOOK.md` 与 `ongoing.md`。
 
 ---
 
-## 5. 代码目录与分阶段里程碑
+## 5. `RhythmGuard` 与单写者事件循环
 
-```text
-snowball/
-├── cmd/snowball/            # run | chat | migrate | search-bench
-├── internal/
-│   ├── config/              # YAML + 多 Provider 故障转移配置
-│   ├── llm/                 # OpenAI-Compat 流式客户端 + 多渠道熔断顺延 + /切换 + Vision 降级
-│   ├── memory/              # Seed Markdown + state.db + 内存双池检索 + Embedder 接口
-│   ├── jargon/              # 群黑话存储、零 LLM 机械匹配、后台静默学习
-│   ├── core/                # Event / RhythmGuard / Loop / MidTurn / Tools / VisionPrune / Subtask / Diary / Consolidate
-│   ├── channel/             # Channel 接口 + CLI + NapCat OneBot v11
-│   ├── mcp/                 # stdio / HTTP MCP 客户端
-│   └── tools/               # send_message, memory_*, search_diary, load_tools, spawn_task, schedule_wake, qq_action, capture_frame
-├── sidecars/embed_onnx/     # ~80 行本地 INT8 ONNX Embedding 极轻服务
-└── scripts/                 # 一次性迁移与模型量化脚本
-```
+1. **两档群防抖（`internal/core/runtime.go`）**：
+   - 普通群聊：`group_debounce_ms = 30000`（30 秒攒批，新消息重置倒计时）；
+   - 被 `@` / 叫名字（`yuki`/`雪球`/`小雪`）或回复 Yuki：`group_addressed_debounce_ms = 1800`（1.8 秒快回）；
+   - 刷新出桶前执行 `SplitBatchByMaster` 信任切片，防止路人混入主人权限回合。
+2. **两道省钱关卡（`internal/core/rhythm_guard.go`）**：
+   - **本地零费用拦截**：休眠群（默认全关）、纯表情包、`@` 别人、未点名 BOT 闲聊、Bot 互聊超限冷却、闭麦词静音、低精力且无主人在场、或综合积分 `energy*0.4 + desire*0.2 + hormone*0.2 + bonus < 50` → `[GUARD] skip`（仅入库，**0 LLM token**）。
+   - **有机唤醒**：被直接点名、活跃搭档追问窗（隔离路人、上限 3 轮）、或精力/话题激素达标 → 进入 `Engine.ProcessTurn`；模型读完语境仍不想说话时输出 `[SILENT]` 静默。
+3. **回合内续接（`internal/core/midturn.go`）**：多步工具回合进行中收到同频道新消息，拦截入 `activeTurnInbox` 在步间注入续接（主人回合严格只允许主人消息插队）。
 
-### 里程碑
-- **M0**：Go 1.24 工具链 + 仓库骨架 + `state.db` 与内存双池检索实现 + 从旧 Yuki 无损迁移 7,114 条日记/小本本/黑话 + 本地 INT8 ONNX 导出与毫秒级检索实测。
-- **M1**：多 Provider LLM 客户端 + 三层 Prefix-Safe 上下文 + 微切片 Epoch 写日记 + 凌晨整理引擎 + `send_message` + `snowball chat` 终端实测。
-- **M2**：NapCat OneBot v11 适配器 + 群开关持久化 + `/开启 /关闭 /切换 /查询` + `RhythmGuard`（精力 × 激素 × 防刷屏）+ `activeTurnInbox` + 黑话与表情包。
-- **M3**：`DeferredTools` + `spawn_task` 后台分身 + `capture_frame`（8779）+ 外设 MCP Sidecar（browser / phone / art_gacha）。
+---
+
+## 6. 表情包、双模小女仆与 MCP 外设底座
+
+- **表情包（`internal/memory/stickers.go` & `internal/channel/napcat/adapter.go`）**：66 张已标注原图 + 768d 向量，结合语义点积、情绪标签与最近 4 张去重惩罚自然选图；同时兼容 `send_message(meme="...")` 与气泡内 `[MEME:xxx]`，通过 `base64://` + `sub_type: 1` 作为真正的 QQ 表情包发送。
+- **双模后台小女仆（`internal/core/maid.go`）**：保留会话内 `#1/#2` 编号并行、Layer 2 在跑进度提示、`stop_maid` 协程+进程组 `SIGKILL` 硬叫停（取消绝不回报）；同时支持 `subagent`（内置 Go 隔离 ReAct 协程，可预挂载 MCP 工具组）与 `dsh`（宿主机直连 `dsh` CLI，零文件 IPC）。
+- **标准 MCP 客户端（`internal/mcp/client.go`）**：支持 stdio 与 Streamable HTTP JSON-RPC 2.0，默认以 `DeferredToolGroup` 懒加载注册，支持文本与 base64 图片多模态回传。
+
+---
+
+## 7. 代码目录地图
+
+| 路径 | 职责 |
+| :--- | :--- |
+| [cmd/snowball/main.go](file:///home/asumi/snowball/cmd/snowball/main.go) | CLI 入口：`run` / `chat` / `stats` / `search`，支持双写持久化日志文件 |
+| [internal/config/config.go](file:///home/asumi/snowball/internal/config/config.go) | YAML 加载、`${ENV_VAR}` 展开与全量配置结构体 |
+| [internal/llm/](file:///home/asumi/snowball/internal/llm/client.go) | OpenAI-Compat 流式 SSE、有序多 Provider 120s 熔断顺延、`/切换`、非视觉降级与 `CachedPromptTokens` |
+| [internal/memory/](file:///home/asumi/snowball/internal/memory/store.go) | `Seed` Markdown 读写与快照守卫、`state.db`、内存向量双池检索、表情包选图、Wake/KV/Epoch 存储 |
+| [internal/jargon/](file:///home/asumi/snowball/internal/jargon/store.go) | 群黑话零 LLM 机械匹配（`store.go`）与 Epoch 异步挖掘（`miner.go`） |
+| [internal/core/](file:///home/asumi/snowball/internal/core/engine.go) | `Event`、`ToolRegistry`、Prefix-Safe 上下文、微切片日记与凌晨整理、`RhythmGuard`、`MidTurn`、`Runtime`、`MaidPool` |
+| [internal/tools/builtin.go](file:///home/asumi/snowball/internal/tools/builtin.go) | 核心内置工具：`send_message`、`search_diary`、`memory_*`、`schedule_wake`/`cancel_wake`、`qq_poke`、`delegate_to_maid`/`stop_maid`、`load_tools`、`vision::capture_frame` |
+| [internal/channel/napcat/adapter.go](file:///home/asumi/snowball/internal/channel/napcat/adapter.go) | OneBot v11 WS 断线重连、4 层合并转发展开、多气泡与 `sub_type=1` 表情包发送、0-LLM 快捷指令 |
+| [internal/mcp/client.go](file:///home/asumi/snowball/internal/mcp/client.go) | stdio / HTTP MCP 客户端与延迟工具组桥接 |
+| [sidecars/embed_onnx/server.py](file:///home/asumi/snowball/sidecars/embed_onnx/server.py) | 零 PyTorch 本地无损 FP32 ONNX Embedding 服务（`127.0.0.1:18781`） |
+| [scripts/migrate_from_yuki.py](file:///home/asumi/snowball/scripts/migrate_from_yuki.py) | 只读无损迁移旧 Yuki 日记/向量/表情包/黑话/小本本/群开关 |
+| [scripts/export_embed_onnx.py](file:///home/asumi/snowball/scripts/export_embed_onnx.py) | 离线导出 `text2vec-base-chinese` FP32 ONNX 并校验 1.000000 余弦一致性 |
