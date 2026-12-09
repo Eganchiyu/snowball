@@ -44,8 +44,8 @@ func (e *Engine) BuildStaticSystemPrompt(channel string) string {
 
 	var env strings.Builder
 	env.WriteString("# 运行约定\n")
-	env.WriteString("- 对外说话必须调用 `send_message`（可拆多气泡，可按情绪附带 `meme`）；直接输出的普通正文仅作内心思考与布局，不会发给任何人。\n")
-	env.WriteString("- 觉得群里闲聊不需要接话时，不调用 `send_message` 即静默旁听。\n")
+	env.WriteString("- 对外说话请优先调用 `send_message`（可拆多气泡，可按情绪附带 `meme`）；内心盘算可写在 `<thought>...</thought>` 中不会发出。\n")
+	env.WriteString("- 觉得群里闲聊不需要接话时，不要调 `send_message`，直接只输出 `[SILENT]` 即静默旁听。\n")
 	if e.Maid != nil {
 		env.WriteString("- 遇到耗时重活（写代码、查资料、多步操作）可先随口应一声，再调 `delegate_to_maid` 派后台小女仆并行去做（自动编号 #1 #2，完成后自动汇报，随时可用 `stop_maid` 叫停），不阻塞当前聊天。\n")
 	}
@@ -76,11 +76,15 @@ func (e *Engine) BuildEpochMessages(
 	loc := e.Config.Location()
 
 	// Layer 1: Frozen byte-stable dialogue history within the current cache epoch.
+	// Render all past lines (including Yuki's own replies) as neutral user-role transcript records
+	// rather than plain-text assistant turns, preventing in-context few-shot cloning that makes
+	// models stop calling send_message after 2 turns—while preserving per-turn KV-cache prefix hits.
 	for _, h := range epochHistory {
+		ts := h.Timestamp.In(loc).Format("01-02 15:04")
 		if h.Role == "assistant" {
 			msgs = append(msgs, llm.Message{
-				Role:    "assistant",
-				Content: h.Content,
+				Role:    "user",
+				Content: fmt.Sprintf("[%s] %s(你): %s", ts, e.Config.Name, h.Content),
 			})
 			continue
 		}
@@ -88,7 +92,9 @@ func (e *Engine) BuildEpochMessages(
 		if who == "" {
 			who = h.ActorID
 		}
-		ts := h.Timestamp.In(loc).Format("01-02 15:04")
+		if e.Config.IsMasterID(h.ActorID) {
+			who += "(主人)"
+		}
 		msgs = append(msgs, llm.Message{
 			Role:    "user",
 			Content: fmt.Sprintf("[%s] %s: %s", ts, who, h.Content),
@@ -127,6 +133,9 @@ func (e *Engine) BuildEpochMessages(
 		who := ev.Actor.Name
 		if who == "" {
 			who = ev.Actor.ID
+		}
+		if ev.Actor.IsMaster {
+			who += "(主人)"
 		}
 		line := strings.TrimSpace(ev.Content)
 		if ev.ReplyToSummary != "" {
