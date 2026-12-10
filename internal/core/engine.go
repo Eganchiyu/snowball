@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -13,8 +12,6 @@ import (
 	"snowball/internal/llm"
 	"snowball/internal/memory"
 )
-
-var thoughtTagRe = regexp.MustCompile(`(?is)<(?:thought|layout)>.*?</(?:thought|layout)>`)
 
 // TurnReport exposes observability metrics (KV cache hit rate, latency, recalls) for CLI & logs.
 type TurnReport struct {
@@ -266,9 +263,9 @@ func (e *Engine) ProcessTurn(ctx context.Context, batch []Event) (TurnReport, er
 			if step < maxSteps-1 && e.injectMidTurnMessages(inbox, &messages, resp.Content) {
 				continue
 			}
-			// Guard against LLM false [SILENT] when a real user directly addressed Yuki.
+			// For a direct call, give the model one chance to send explicitly.
 			if humanAddressed && tc.AllowOutbound && tc.SentCount == 0 && !nudgedAddressed &&
-				step < maxSteps-1 && extractFallbackSpoken(resp.Content) == "" {
+				step < maxSteps-1 {
 				nudgedAddressed = true
 				if strings.TrimSpace(resp.Content) != "" {
 					messages = append(messages, llm.Message{Role: "assistant", Content: resp.Content})
@@ -336,19 +333,6 @@ func (e *Engine) ProcessTurn(ctx context.Context, batch []Event) (TurnReport, er
 		}
 	}
 
-	// Safety fallback: if the model forgot to invoke send_message and emitted spoken prose
-	// (neither empty nor [SILENT] nor purely <thought>/<layout>), deliver it cleanly so chat never stalls.
-	if tc.SentCount == 0 && tc.AllowOutbound && len(report.CalledTools) == 0 && report.Thought != "" {
-		if spoken := extractFallbackSpoken(report.Thought); spoken != "" {
-			bubbles := splitFallbackBubbles(spoken)
-			if e.Sender == nil || e.Sender.Send(ctx, OutboundMessage{Channel: channel, Bubbles: bubbles}) == nil {
-				tc.SentBubbles = append(tc.SentBubbles, bubbles...)
-				tc.SentCount++
-				report.CalledTools = append(report.CalledTools, "fallback_text")
-			}
-		}
-	}
-
 	// Commit ONLY clean assistant replies (and compact 1-line tool folds if any) to Layer-1 history.
 	// Layer-2 recalled diaries, jargons, and verbose tool outputs are NEVER written into events.
 	var persistParts []string
@@ -407,32 +391,4 @@ func (e *Engine) ProcessTurn(ctx context.Context, batch []Event) (TurnReport, er
 	}
 	report.Elapsed = time.Since(started)
 	return report, nil
-}
-
-func extractFallbackSpoken(raw string) string {
-	cleaned := strings.TrimSpace(thoughtTagRe.ReplaceAllString(raw, ""))
-	if cleaned == "" {
-		return ""
-	}
-	upper := strings.ToUpper(cleaned)
-	if upper == "[SILENT]" || upper == "SILENT" || upper == "[SKIP]" || upper == "SKIP" {
-		return ""
-	}
-	return cleaned
-}
-
-func splitFallbackBubbles(text string) []string {
-	var out []string
-	for _, line := range strings.Split(text, "\n") {
-		if s := strings.TrimSpace(line); s != "" {
-			out = append(out, s)
-		}
-	}
-	if len(out) == 0 {
-		return []string{strings.TrimSpace(text)}
-	}
-	if len(out) > 3 {
-		out = []string{strings.Join(out, " ")}
-	}
-	return out
 }

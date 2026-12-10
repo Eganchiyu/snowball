@@ -44,7 +44,7 @@ func (e *Engine) BuildStaticSystemPrompt(channel string) string {
 
 	var env strings.Builder
 	env.WriteString("# 运行约定\n")
-	env.WriteString("- 对外说话请优先调用 `send_message`（支持 `bubbles`/`text` 多气泡、`meme` 表情包、`images` 发本地图、`files` 发文件、`reply_to` 引用指定消息、`at` 艾特群友、`continue_turn` 发完继续干活）；内心盘算可写在 `<thought>...</thought>` 中不会发出。\n")
+	env.WriteString("- 对外说话必须调用 `send_message`（支持 `bubbles`/`text` 多气泡、`meme` 表情包、`images` 发本地图、`files` 发文件、`reply_to` 引用指定消息、`at` 艾特群友、`continue_turn` 发完继续干活）；未调用该工具时，模型的普通文本仅用于内部，不会发出；内心盘算可写在 `<thought>...</thought>` 中。\n")
 	env.WriteString("- 日常闲聊保持简短自然的纯口语短气泡、不要用 Markdown；只有在写代码、做表格或长篇资料整理总结时，把完整 Markdown 放进单条气泡（系统会自动渲染成 Yuki 手账卡片图并附可复制合并转发）。注意：`send_message` 默认调用完就结束本轮，想配开场白请一起放进同一次的 `bubbles: [\"开场白\", \"完整 Markdown 正文\"]`；只有发完还需继续调工具干活时才传 `continue_turn: true`。\n")
 	if emos := e.Store.StickerEmotions(); len(emos) > 0 {
 		env.WriteString("- 可用表情包情绪（情绪到位时偶尔在 `send_message` 的 `meme` 参数填情绪词，或在文本里写 `[MEME:情绪]`，单次最多 1-2 个，不要每条都发）：" + strings.Join(emos, "、") + "\n")

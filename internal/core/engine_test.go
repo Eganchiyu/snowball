@@ -208,6 +208,58 @@ func TestDailyConsolidationExcludesSendMessage(t *testing.T) {
 	}
 }
 
+func TestModelTextIsNotSentWithoutSendMessage(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		content   string
+		addressed bool
+		calls     int
+	}{
+		{name: "silence after prose", content: "没叫人家，还是安静旁听～[SILENT]", calls: 1},
+		{name: "plain text", content: "人家先看看～", calls: 1},
+		{name: "direct call still needs tool", content: "人家在哦～", addressed: true, calls: 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			seed, err := memory.OpenSeed(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st, err := memory.OpenStore(dir, memory.NoopEmbedder{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+
+			sender := &recordedSender{}
+			mockLLM := &scriptedLLM{handler: func(int, llm.ChatRequest) llm.ChatResponse {
+				return llm.ChatResponse{Content: tt.content}
+			}}
+			eng := core.NewEngine(config.Default(), seed, st, nil, mockLLM, sender)
+			tools.RegisterBuiltin(eng)
+
+			const ch = "qq:group:1057020972"
+			rep, err := eng.ProcessTurn(context.Background(), []core.Event{{
+				ID: "u1", Source: "qq", Kind: "message", Channel: ch, Content: "在吗",
+				Actor: core.Actor{ID: "1"}, AddressedToSelf: tt.addressed, Timestamp: time.Now(),
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(sender.sent) != 0 || len(rep.SentBubbles) != 0 || len(rep.CalledTools) != 0 {
+				t.Fatalf("model text without a tool call must not be sent: %+v", rep)
+			}
+			if len(mockLLM.requests) != tt.calls {
+				t.Fatalf("got %d LLM calls, want %d", len(mockLLM.requests), tt.calls)
+			}
+			history, err := st.ChannelEventsAfter(ch, 0, 10)
+			if err != nil || len(history) != 1 || history[0].Role != "user" {
+				t.Fatalf("expected only the incoming message in history, got %+v, err=%v", history, err)
+			}
+		})
+	}
+}
+
 func TestAddressedHumanNudgesOutOfFalseSilent(t *testing.T) {
 	dir := t.TempDir()
 	seed, _ := memory.OpenSeed(dir)
