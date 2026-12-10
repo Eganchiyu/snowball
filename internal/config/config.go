@@ -79,7 +79,7 @@ type ArtConfig struct {
 	Protocol       string   `yaml:"protocol"`        // auto, openai, dashscope
 	MaxConcurrent  int      `yaml:"max_concurrent"`  // default 2
 	MaxQueued      int      `yaml:"max_queued"`      // default 16
-	MaxReferences  int      `yaml:"max_references"`  // default 8 for Magpie Studio, 4 elsewhere
+	MaxReferences  int      `yaml:"max_references"`  // default 16 for Magpie, 4 elsewhere
 	EditImageField string   `yaml:"edit_image_field"` // auto, image, image[]
 }
 

@@ -54,7 +54,7 @@ func TestGeneratorMultiReferenceOrderMaskAndBatch(t *testing.T) {
 	dir := t.TempDir()
 	var refs []Reference
 	var imageBytes [][]byte
-	for i := range 8 {
+	for i := range 16 {
 		label := fmt.Sprintf("role-%d", i+1)
 		p := filepath.Join(dir, label+".png")
 		raw := fixturePNG(8, 8, uint8(i), false)
@@ -108,7 +108,7 @@ func TestGeneratorMultiReferenceOrderMaskAndBatch(t *testing.T) {
 				fields[p.FormName()] = string(body)
 			}
 		}
-		if n != 8 || fields["size"] != "8x8" || fields["n"] != "2" || fields["seed"] != "0" || fields["input_fidelity"] != "high" {
+		if n != 16 || fields["size"] != "8x8" || fields["n"] != "2" || fields["seed"] != "0" || fields["input_fidelity"] != "high" {
 			t.Errorf("unexpected fields: %d %#v", n, fields)
 		}
 		prev := -1
@@ -124,7 +124,7 @@ func TestGeneratorMultiReferenceOrderMaskAndBatch(t *testing.T) {
 	}))
 	defer s.Close()
 	g := genFor(t, s)
-	g.cfg.MaxReferences = 8
+	g.cfg.MaxReferences = 16
 	g.cfg.EditImageField = "image"
 	seed := int64(0)
 	res, err := g.Generate(context.Background(), GenerateRequest{Prompt: "edit", References: refs, MaskPath: maskPath, Size: "8*8", AspectRatio: "16:9", Count: 2, Seed: &seed, OutputFormat: "png"})
@@ -145,9 +145,15 @@ func TestGeneratorMultiReferenceOrderMaskAndBatch(t *testing.T) {
 }
 
 func TestGeneratorMagpieCapabilities(t *testing.T) {
-	g := NewGenerator(config.ArtConfig{BaseURL: "https://magpieimage.sualoom.com/v1"})
-	if g.ReferenceLimit() != 8 || g.editField(8) != "image" || g.targetSize(GenerateRequest{AspectRatio: "16:9"}) != "1920x1088" {
-		t.Fatal("Magpie Studio capability mismatch")
+	g := NewGenerator(config.ArtConfig{Enabled: true, BaseURL: "https://magpieimage.sualoom.com/v1", APIKey: "test", Model: "gptfree-pool/gpt-image-2.6-sunburst"})
+	if g.ReferenceLimit() != 16 || g.editField(16) != "image" || g.targetSize(GenerateRequest{AspectRatio: "16:9"}) != "1920x1088" {
+		t.Fatal("Magpie API capability mismatch")
+	}
+	if _, err := g.Check(GenerateRequest{Prompt: "test", References: make([]Reference, 16)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Check(GenerateRequest{Prompt: "test", References: make([]Reference, 17)}); err == nil {
+		t.Fatal("17 references exceeded the tested endpoint limit")
 	}
 }
 

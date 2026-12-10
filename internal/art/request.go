@@ -63,7 +63,7 @@ func (g *Generator) ReferenceLimit() int {
 		return min(g.cfg.MaxReferences, 16)
 	}
 	if g.isMagpie() {
-		return 8 // Published limit in the deployed gateway's Studio; not a server-side contract.
+		return 16 // Confirmed by Magpie /images/edits; Studio itself allows only 8.
 	}
 	return 4
 }

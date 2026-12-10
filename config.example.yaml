@@ -90,7 +90,7 @@ art:
   protocol: auto          # OpenAI Images；wan* 自动使用 DashScope，可显式覆盖
   max_concurrent: 2
   max_queued: 16
-  # max_references: 8     # 未设置时：Magpie Studio 8 张，其他端点 4 张；以端点实际能力为准
+  # max_references: 16    # 未设置时：Magpie API 实测上限 16 张，其他端点默认 4 张
   edit_image_field: auto  # Magpie 多图重复 image；其他 OpenAI 兼容端点多图默认 image[]
   timeout_seconds: 150
   output_dir: "./workspace/generated"
