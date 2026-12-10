@@ -155,6 +155,9 @@ func (*sendMessageTool) Execute(ctx context.Context, tc *core.TurnContext, rawAr
 	var images []string
 	for _, p := range args.Images {
 		if s := strings.TrimSpace(p); s != "" {
+			if tc != nil && tc.Engine != nil && tc.Engine.Images != nil {
+				s = tc.Engine.Images.ResolveOrKeep(s)
+			}
 			images = append(images, s)
 		}
 	}
@@ -252,7 +255,16 @@ func (*sendMasterPrivateTool) Execute(ctx context.Context, tc *core.TurnContext,
 	if strings.TrimSpace(args.Text) == "" && len(args.Images) == 0 {
 		return core.ToolResult{Output: "text 和 images 不能同时为空。", IsError: true}
 	}
-	if err := mm.SendMasterPrivate(ctx, args.Text, args.Images); err != nil {
+	var resolvedImgs []string
+	for _, p := range args.Images {
+		if s := strings.TrimSpace(p); s != "" {
+			if tc != nil && tc.Engine != nil && tc.Engine.Images != nil {
+				s = tc.Engine.Images.ResolveOrKeep(s)
+			}
+			resolvedImgs = append(resolvedImgs, s)
+		}
+	}
+	if err := mm.SendMasterPrivate(ctx, args.Text, resolvedImgs); err != nil {
 		return core.ToolResult{Output: "私聊发送失败: " + err.Error(), IsError: true}
 	}
 	tc.ToolFoldNotes = append(tc.ToolFoldNotes, "[已悄悄私聊通知哥哥]")

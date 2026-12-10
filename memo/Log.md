@@ -57,3 +57,13 @@
   - **纯 Go 数据分析 + 初雪晚安海报引擎（`internal/poster/` + 延迟工具组 `poster`）**：新增 `AnalyzeGroupDay` 纯 Go 当日当群数据分析（总消息、活跃人数、24h 活跃曲线、最热时段、Top 5 话痨榜、图文互动、今日当群日记）与 `RenderPosterHTML`/`RenderPosterPNG`（960px×2× 初雪手账海报模板，内嵌纯 Go 矢量 SVG 24h 脉搏面积图 + 活跃榜渐变条形图 + 可选 Yuki 手绘插画主视觉/星空初雪回退头图，复用独立无头 Chrome 渲染）；扩展 `art_draw` 支持 `auto_send=false` 与 `PreloadGroups=["poster"]`，使 Yuki 可先画配图再于 `art_done` 回调中无损合成整张海报。
   - **23:30 招牌订阅上线**：`daily_diary_poster` 内置处理器仅遍历开启群，若当日有未归档消息先增量转写为当群日记，再把纯 Go 数据概览 + 当日当群日记注入 Yuki 制作并发送海报；已配置到 `config.yaml` 与 `config.example.yaml`，定向单测全绿、静态编译并热重启上线（`127.0.0.1:18782/health` 已就绪）。
 - **当前状态**：M0–M3 + QQ 完整对话 + 异步画图软聚焦 + 浏览器 MCP + 联网/文档感知 + Yuki 初雪手账防刷屏卡片 + 原版 Yuki BOT/有机节律对齐 + 统一 Inbound 订阅/Webhook 底座与 23:30 按群定制初雪日记海报均已落地并稳定在线；主线路 rua(gemini-3.8-flash)，备选 deepseek(deepseek-chat)。
+
+## 2026-12-10
+- **接入便单 MCP（v0.5.1）**：
+  - 从官方仓库 `biandangroup/biandan_MCP` 获取 `biandan-mcp-preview-0.5.1-python.zip` 解压至 `sidecars/biandan_mcp/`。
+  - 创建并启用用户级 systemd 服务 `~/.config/systemd/user/biandan-mcp.service`（共享 Streamable HTTP `http://127.0.0.1:42682/mcp`，支持华为 OAuth 刷新令牌自动续期）。
+  - 在 `config.yaml` 配置 `biandan` MCP（`eager: false` 懒加载）并重启 `snowball`（`snowball.service`），日志确认成功挂载 39 个工具；已完成华为账号浏览器授权并验证 `biandan_list_occurrences` 查询当日待办正常返回。
+- **补齐 `[img:XXX]` 图片短索引机制**：
+  - 新增 `internal/core/image_index.go`（`ImageIndex` 999 槽环形映射 `001`–`999` -> 本地图片路径，同路径自动复用索引）。
+  - 在 `context.go`（Layer 2 入站图片渲染 `[图片 [img:001]]` + `# 运行约定` 提示）与 `engine.go`（Layer 1 落盘保留 `[img:XXX]`、工具回传图自动标号）贯通索引透传。
+  - 在 `art_draw`、`art_asset`、`send_message`、`send_master_private` 适配 `[img:XXX]` 解析（无 `master_only` 群聊拦截），`go vet`/`go test`/编译通过并重启 `snowball.service` 生效。

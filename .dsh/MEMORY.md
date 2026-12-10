@@ -30,8 +30,9 @@
   - `go vet ./...` 0 警告、`CGO_ENABLED=0` 静态单文件 `bin/snowball`；
   - 已切换接管 NapCat（旧 Docker Python `yuki` 已停，仅开启测试群 `1057020972`，DeepSeek `deepseek-chat` 已启用 `native_vision: true`）；
   - **QQ 对话全能力（`08bb676`）**：本地图片缓存 `seed/media_cache/`（7d/500MB 自动清理）+ 纯 Go 缩放 JPEG `data:` URI 内联 + 后台异步新表情包打标；补齐 JSON/XML 卡片、`file`/`video`/`record`/`face`、群名片解析与洁净引用；出站补齐 `images`/`files`/`reply_to`/`at`、`send_master_private`、`qq_action` 与昵称版 `qq_poke`；
-  - **纯 Go 原生画图 + KV-Cache 友好软聚焦**：`internal/art/`（完整迁入二次元艺术总监长指南、多参考图防串脸 `BuildReferenceLegend`、异步非阻塞 `JobPool` 自动发图+预览自检）+ `internal/core/focus.go`（`SoftFocusManager` 4 轮闲置自动退场 + `art_finish`、`Event.HistorySummary` 零 Layer-1 残余，首次进入投喂一次长指南、连续 `/抽图` 免重复烧 ~900 tokens）；已迁入 15 套角色立绘到 `seed/assets/character/`，只读复用 `/home/asumi/Yuki/data/zako`（`G+S+Q`）；
+  - **纯 Go 原生画图 + KV-Cache 友好软聚焦 + `[img:XXX]` 图片索引**：`internal/art/`（完整迁入二次元艺术总监长指南、多参考图防串脸 `BuildReferenceLegend`、异步非阻塞 `JobPool` 自动发图+预览自检）+ `internal/core/image_index.go`（入站/工具图片分配 `[img:001]` 短索引，`art_draw`/`art_asset`/`send_message` 统一解析，无 `master_only` 群聊限制）+ `internal/core/focus.go`（`SoftFocusManager` 4 轮闲置自动退场 + `art_finish`、`Event.HistorySummary` 零 Layer-1 残余）；已迁入 15 套角色立绘到 `seed/assets/character/`，只读复用 `/home/asumi/Yuki/data/zako`（`G+S+Q`）。
   - **浏览器自动化 MCP**：`sidecars/browser_mcp/server.py`（stdio JSON-RPC 2.0，延迟组 `browser`：`open`/`action`/`close`）复用 Yuki v2 宿主机 Chrome 9222 登录态 + `8779` 按需自动启停 + 180s 闲置回收。
+  - **便单 MCP（v0.5.1）**：`sidecars/biandan_mcp/biandan_mcp.py`（用户级 systemd `biandan-mcp.service`，共享 Streamable HTTP `http://127.0.0.1:42682/mcp`，延迟组 `biandan`，`allow` 白名单精简为 14 个核心工具，支持华为 OAuth 自动续期）。
   - **常驻联网与文档感知 + Yuki「初雪手账」防刷屏卡片（2026-12-09）**：
     - `internal/tools/web.go` + `document.go`：Eager 并发安全工具 `web_search`（Tavily 主引擎 + 并发 4 词 + SearXNG/DDG 自动降级）、`web_fetch`（GitHub 仓库快速通道 + HTML 清洗分页）、`read_document`（宿主机 `pdfinfo`/`pdftotext` PDF 分页 + 纯 Go `.docx`/`.xlsx`/`.pptx`/文本解析）；
     - `internal/channel/napcat/card_render.go`：长文/代码块自动渲染 Yuki 专属浅冰蓝×樱粉「初雪手账」2× 高清 PNG（20px 舒适字号、`chroma/v2` 高亮，Playwright 自动回退 `/usr/bin/google-chrome` 独立无头渲染绝不碰机主 Chrome）+ OneBot 合并转发双发（`napcat.long_text_mode: card_and_forward`）；

@@ -50,7 +50,7 @@ func (*artDrawTool) Definition() llm.ToolDefinition {
 		Type: "function",
 		Function: llm.FunctionDefinition{
 			Name:        "art_draw",
-			Description: "原生二次元画图/参考图改图（后台异步生成不阻塞聊天，画完自动发图并把成品预览回传给你自检）。支持在 assets 传角色名（如 yuki、master、临雀、月白 等，最多 4 张，多图自动绑定防串脸）与 image_paths 传本地临时图或成品精修。",
+			Description: "原生二次元画图/参考图改图（后台异步生成不阻塞聊天，画完自动发图并把成品预览回传给你自检）。支持在 assets 传角色名（如 yuki、master、临雀、月白 等，最多 4 张，多图自动绑定防串脸）与 image_paths 传群聊图片索引（如 [\"[img:001]\"]）、本地临时图或成品精修。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -66,7 +66,7 @@ func (*artDrawTool) Definition() llm.ToolDefinition {
 					"image_paths": map[string]any{
 						"type":        "array",
 						"items":       map[string]any{"type": "string"},
-						"description": "可选：本地临时参考图路径列表（如群聊图片缓存路径或上一步成品路径精修；也兼容传角色名）。",
+						"description": "可选：参考图列表，支持群聊/工具图片短索引（如 [\"[img:001]\"]）、本地临时图路径或上一步成品路径（也兼容传角色名）。",
 					},
 					"references": map[string]any{
 						"type":        "array",
@@ -147,6 +147,9 @@ func (t *artDrawTool) Execute(ctx context.Context, tc *core.TurnContext, rawArgs
 	for _, rawRef := range combinedRaw {
 		if strings.TrimSpace(rawRef) == "" {
 			continue
+		}
+		if tc != nil && tc.Engine != nil && tc.Engine.Images != nil {
+			rawRef = tc.Engine.Images.ResolveOrKeep(rawRef)
 		}
 		p, asset, err := t.assets.ResolveReference(rawRef)
 		if err != nil {
@@ -306,7 +309,7 @@ func (*artAssetTool) Definition() llm.ToolDefinition {
 					"key":         map[string]any{"type": "string", "description": "角色名/资产键（get/register/update/delete 使用）。"},
 					"owner":       map[string]any{"type": "string", "description": "register/update 时角色归属称呼。"},
 					"description": map[string]any{"type": "string", "description": "外貌特征简述（发色、瞳色、发饰、服装）。"},
-					"image_path":  map[string]any{"type": "string", "description": "本地参考图路径（兼容参数名 reference）。"},
+					"image_path":  map[string]any{"type": "string", "description": "参考图来源（支持 \"[img:001]\" 短索引或本地路径，兼容参数名 reference）。"},
 					"reference":   map[string]any{"type": "string", "description": "同 image_path。"},
 					"aliases":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：别名列表。"},
 					"tags":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：标签列表。"},
@@ -317,7 +320,7 @@ func (*artAssetTool) Definition() llm.ToolDefinition {
 	}
 }
 
-func (t *artAssetTool) Execute(_ context.Context, _ *core.TurnContext, rawArgs json.RawMessage) core.ToolResult {
+func (t *artAssetTool) Execute(_ context.Context, tc *core.TurnContext, rawArgs json.RawMessage) core.ToolResult {
 	var args struct {
 		Action      string   `json:"action"`
 		Key         string   `json:"key"`
@@ -334,6 +337,9 @@ func (t *artAssetTool) Execute(_ context.Context, _ *core.TurnContext, rawArgs j
 	imgPath := strings.TrimSpace(args.ImagePath)
 	if imgPath == "" {
 		imgPath = strings.TrimSpace(args.Reference)
+	}
+	if imgPath != "" && tc != nil && tc.Engine != nil && tc.Engine.Images != nil {
+		imgPath = tc.Engine.Images.ResolveOrKeep(imgPath)
 	}
 	key := strings.TrimSpace(args.Key)
 	if key == "" {

@@ -55,7 +55,8 @@ func (e *Engine) BuildStaticSystemPrompt(channel string) string {
 	}
 	env.WriteString("- 需要查群成员、群文件、群历史或给好友点赞可用 `qq_action`；想在群聊中悄悄汇报给哥哥大人可用 `send_master_private`。\n")
 	env.WriteString("- 需要查实时资讯/资料可用 `web_search`（支持并发多关键词），读网页或 GitHub 仓库可用 `web_fetch`，阅读本地文件或下载的群文件（PDF/Word/Excel/PPT/Markdown 等）可用 `read_document`。\n")
-	env.WriteString("- 如需回忆更早的往事，可调用 `search_diary`；只有真正珍贵且值得长期记住的新约定/心愿，才用 `memory_write` 更新 `NOTEBOOK.md` 或档案。")
+	env.WriteString("- 如需回忆更早的往事，可调用 `search_diary`；只有真正珍贵且值得长期记住的新约定/心愿，才用 `memory_write` 更新 `NOTEBOOK.md` 或档案。\n")
+	env.WriteString("- 群聊或工具消息中的图片会附带短索引 `[img:XXX]`（如 `[img:001]`），可直接传给 `art_draw(image_paths=[\"[img:001]\"])`、`art_asset(image_path=\"[img:001]\")` 或 `send_message(images=[\"[img:001]\"])` 引用。")
 	if groups := e.Tools.DeferredGroups(); len(groups) > 0 {
 		env.WriteString("\n- 按需扩展工具包（需要时先调 `load_tools(groups=[...])` 挂载）：")
 		for _, g := range groups {
@@ -168,12 +169,21 @@ func (e *Engine) BuildEpochMessages(
 		for _, m := range ev.Media {
 			switch m.Kind {
 			case "image":
+				tag := ""
 				if m.Path != "" {
 					imagePaths = append(imagePaths, m.Path)
+					if e.Images != nil {
+						tag = e.Images.Tag(m.Path)
+					}
 				}
-				if m.Caption != "" {
+				switch {
+				case m.Caption != "" && tag != "":
+					line += fmt.Sprintf(" [图片 %s:%s]", tag, m.Caption)
+				case m.Caption != "":
 					line += fmt.Sprintf(" [图片:%s]", m.Caption)
-				} else if m.Path != "" {
+				case tag != "":
+					line += fmt.Sprintf(" [图片 %s]", tag)
+				case m.Path != "":
 					line += " [图片]"
 				}
 			case "sticker":

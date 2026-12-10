@@ -48,6 +48,7 @@ type Engine struct {
 	Sender Sender
 	Maid   *MaidPool
 	Focus  *SoftFocusManager
+	Images *ImageIndex
 
 	// Optional Layer-2 status providers (e.g. background art job progress).
 	StatusProviders []func(channel string, now time.Time) string
@@ -79,6 +80,7 @@ func NewEngine(
 		Tools:  NewToolRegistry(),
 		Sender: sender,
 		Focus:  NewSoftFocusManager(),
+		Images: NewImageIndex(),
 	}
 }
 
@@ -170,6 +172,17 @@ func (e *Engine) ProcessTurn(ctx context.Context, batch []Event) (TurnReport, er
 		}
 		mediaJSON := "[]"
 		if len(ev.Media) > 0 {
+			for _, m := range ev.Media {
+				if m.Kind == "image" && m.Path != "" && e.Images != nil {
+					if tag := e.Images.Tag(m.Path); tag != "" && !strings.Contains(persistContent, tag) {
+						if persistContent == "" {
+							persistContent = "[图片 " + tag + "]"
+						} else {
+							persistContent += " [图片 " + tag + "]"
+						}
+					}
+				}
+			}
 			if raw, merr := json.Marshal(ev.Media); merr == nil {
 				mediaJSON = string(raw)
 			}
@@ -314,7 +327,19 @@ func (e *Engine) ProcessTurn(ctx context.Context, batch []Event) (TurnReport, er
 			toolImages = append(toolImages, results[i].ImagePaths...)
 		}
 		if len(toolImages) > 0 {
-			parts := []llm.ContentPart{{Type: "text", Text: "（工具返回的图片如下，请结合画面继续判断）"}}
+			var tags []string
+			for _, img := range toolImages {
+				if e.Images != nil {
+					if tag := e.Images.Tag(img); tag != "" {
+						tags = append(tags, tag)
+					}
+				}
+			}
+			header := "（工具返回的图片如下，请结合画面继续判断）"
+			if len(tags) > 0 {
+				header = fmt.Sprintf("（工具返回的图片如下，可用 %s 引用，请结合画面继续判断）", strings.Join(tags, "、"))
+			}
+			parts := []llm.ContentPart{{Type: "text", Text: header}}
 			for _, img := range toolImages {
 				parts = append(parts, llm.ContentPart{Type: "image_url", ImageURL: &llm.ImageURL{URL: img}})
 			}
