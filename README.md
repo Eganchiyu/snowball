@@ -54,7 +54,7 @@ cp config.example.yaml config.yaml
 ## 鸣谢（Acknowledgements）
 
 - **[yuki-chan-bot](https://github.com/Eganchiyu/Yuki-Chan-Bot)**：本项目的前代原型与人格/日记/有机节律体系来源。
-- **Albedo**：特别鸣谢 **Albedo** 项目提供的极简事件物理原语、Prefix-Safe 三层上下文架构与透明 Markdown 记忆柜设计灵感。
+- **[Albedo](https://github.com/Sparrived/albedo)**：特别鸣谢 **Albedo** 项目提供的极简事件物理原语、Prefix-Safe 三层上下文架构与透明 Markdown 记忆柜设计灵感。
 
 ---
 
