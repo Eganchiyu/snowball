@@ -69,3 +69,5 @@
   - 在 `art_draw`、`art_asset`、`send_message`、`send_master_private` 适配 `[img:XXX]` 解析（无 `master_only` 群聊拦截），`go vet`/`go test`/编译通过并重启 `snowball.service` 生效。
 
 - 2026-12-11：对照 Yuki 迁入 DashScope 生图；Snowball 画图实现参考图顺序绑定和 Magpie 8 图、蒙版、显式参数保护及有界后台任务。定向测试通过，已编译 `bin/snowball-art`；未调用付费生图接口，也未重启服务。
+
+- 2026-12-11：比对 Snowball 与 `../Yuki` 的发言节律及现有日志。精力与基础评分参数一致，主要差异是会话续聊窗口、主动插话限频、点名防抖与跨会话排队，以及模型可二次选择静默。原版还自带冷场破冰和等待回音。仅诊断，未改业务代码或运行配置。
