@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
@@ -85,10 +84,10 @@ func NewEngine(
 }
 
 // ProcessTurn executes one complete Prefix-Safe multi-step ReAct turn:
-// 1. Load Layer 1 frozen Epoch history BEFORE persisting the new batch;
+// 1. Persist incoming events and load Layer 1 without duplicating the current batch;
 // 2. Run dual-pool diary recall + zero-LLM jargon matching for Layer 2 tail injection;
 // 3. Execute multi-step LLM + tool loop (only explicit send_message goes outward);
-// 4. Commit ONLY clean incoming user messages + actual sent replies (and 1-line tool folds) to state.db;
+// 4. Commit actual sent replies (and 1-line tool folds) to state.db;
 // 5. Trigger micro-sliced diary archival when the Epoch hits its watermark.
 func (e *Engine) ProcessTurn(ctx context.Context, batch []Event) (TurnReport, error) {
 	if len(batch) == 0 {
@@ -104,14 +103,36 @@ func (e *Engine) ProcessTurn(ctx context.Context, batch []Event) (TurnReport, er
 		channel = "cli:master"
 	}
 
+	var through int64
+	batchSeqs := make(map[int64]bool, len(batch))
+	for i := range batch {
+		if batch[i].Channel == "" {
+			batch[i].Channel = channel
+		}
+		if err := e.RecordIncoming(&batch[i]); err != nil {
+			return TurnReport{}, err
+		}
+		seq := batch[i].historySeq
+		batchSeqs[seq] = true
+		through = max(through, seq)
+	}
+
 	ep, err := e.Store.GetChannelEpoch(channel)
 	if err != nil {
 		return TurnReport{}, err
 	}
-	epochHistory, err := e.Store.ChannelEventsAfter(channel, ep.EpochStartSeq, 200)
+	epochHistory, err := e.Store.ChannelEventsThrough(channel, ep.EpochStartSeq, through, 200+len(batch))
 	if err != nil {
 		return TurnReport{}, err
 	}
+
+	filtered := epochHistory[:0]
+	for _, h := range epochHistory {
+		if !batchSeqs[h.Seq] && len(filtered) < 200 {
+			filtered = append(filtered, h)
+		}
+	}
+	epochHistory = filtered
 
 	// Build search query from incoming batch texts.
 	var queryParts []string
@@ -160,45 +181,6 @@ func (e *Engine) ProcessTurn(ctx context.Context, batch []Event) (TurnReport, er
 	jargonHint := ""
 	if e.Config.Jargon.Enabled && e.Jargon != nil && queryText != "" {
 		jargonHint = e.Jargon.MatchHint(chatID, queryText, e.Config.Jargon.MaxInject, e.Config.Jargon.MaxInjectChars)
-	}
-
-	// Persist clean incoming user events immediately so history is lossless even if LLM fails.
-	// Use compact HistorySummary when provided so verbose one-shot guides (e.g. /抽图 director prompt)
-	// or system completion notes NEVER pollute Layer-1 history or bloat future turns.
-	for _, ev := range batch {
-		persistContent := ev.Content
-		if strings.TrimSpace(ev.HistorySummary) != "" {
-			persistContent = strings.TrimSpace(ev.HistorySummary)
-		}
-		mediaJSON := "[]"
-		if len(ev.Media) > 0 {
-			for _, m := range ev.Media {
-				if m.Kind == "image" && m.Path != "" && e.Images != nil {
-					if tag := e.Images.Tag(m.Path); tag != "" && !strings.Contains(persistContent, tag) {
-						if persistContent == "" {
-							persistContent = "[图片 " + tag + "]"
-						} else {
-							persistContent += " [图片 " + tag + "]"
-						}
-					}
-				}
-			}
-			if raw, merr := json.Marshal(ev.Media); merr == nil {
-				mediaJSON = string(raw)
-			}
-		}
-		_, _ = e.Store.AppendEvent(memory.HistoryEvent{
-			ID:        ev.ID,
-			Source:    ev.Source,
-			Channel:   channel,
-			Role:      "user",
-			ActorID:   ev.Actor.ID,
-			ActorName: ev.Actor.Name,
-			Kind:      ev.Kind,
-			Content:   persistContent,
-			MediaJSON: mediaJSON,
-			Timestamp: ev.Timestamp,
-		})
 	}
 
 	systemPrompt := e.BuildStaticSystemPrompt(channel)

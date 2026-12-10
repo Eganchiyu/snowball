@@ -42,6 +42,7 @@ type Event struct {
 	RequireActive    bool     // if true and Channel is a QQ group, skip with 0 LLM cost when the group switch is off
 	PreloadGroups    []string // optional deferred tool groups pre-activated for this turn (e.g. /抽图 -> ["art"])
 	Timestamp        time.Time
+	historySeq       int64 // set after durable ingestion, before routing
 }
 
 // OutboundMessage is one explicit outward communication emitted via send_message.

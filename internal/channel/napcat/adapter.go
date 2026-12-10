@@ -40,6 +40,8 @@ type Adapter struct {
 	pendingMu sync.Mutex
 	pending   map[string]chan actionResponse
 
+	inboundMu       sync.Mutex
+	inboundTail     map[string]chan struct{}
 	mediaHTTP       *http.Client
 	workersOnce     sync.Once
 	memberMu        sync.RWMutex
@@ -67,6 +69,7 @@ func NewAdapter(cfg *config.Config, rt *core.Runtime, llmClient *llm.Client, log
 		llm:             llmClient,
 		logger:          logger,
 		pending:         make(map[string]chan actionResponse),
+		inboundTail:     make(map[string]chan struct{}),
 		mediaHTTP:       newDirectHTTPClient(20 * time.Second),
 		memberCache:     make(map[string]groupMembersSnapshot),
 		captionInFlight: make(map[string]bool),
@@ -181,6 +184,7 @@ func (a *Adapter) dispatchFrame(ctx context.Context, raw []byte) {
 		return
 	}
 
+	receivedAt := time.Now().UTC()
 	selfID := env.SelfID.String()
 	if selfID == "" {
 		selfID = a.cfg.NapCat.SelfID
@@ -188,7 +192,7 @@ func (a *Adapter) dispatchFrame(ctx context.Context, raw []byte) {
 
 	// 2. Poke notice.
 	if env.PostType == "notice" && env.NoticeType == "notify" && env.SubType == "poke" {
-		if env.TargetID.String() != selfID || env.UserID.String() == selfID {
+		if env.TargetID.String() != selfID || env.UserID.String() == selfID || env.UserID.String() == "" {
 			return
 		}
 		uid := env.UserID.String()
@@ -199,12 +203,16 @@ func (a *Adapter) dispatchFrame(ctx context.Context, raw []byte) {
 				return
 			}
 			ch = "qq:group:" + gid
+		} else if !a.cfg.NapCat.AllowAllPrivate && !a.cfg.IsMasterID(uid) {
+			return
 		}
-		go func() {
-			name := a.ResolveUserName(ctx, gid, uid)
+		a.orderedInbound(ch, func() func() {
+			lookupCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+			defer cancel()
+			name := a.ResolveUserName(lookupCtx, gid, uid)
 			isBot := a.cfg.IsBotSender(uid, name)
-			a.runtime.Submit(core.Event{
-				ID:      fmt.Sprintf("poke-%d", time.Now().UnixNano()),
+			ev := core.Event{
+				ID:      fmt.Sprintf("poke-%d", receivedAt.UnixNano()),
 				Source:  "qq",
 				Channel: ch,
 				Actor: core.Actor{
@@ -217,9 +225,10 @@ func (a *Adapter) dispatchFrame(ctx context.Context, raw []byte) {
 				Kind:            "poke",
 				Content:         "（戳了戳你）",
 				AddressedToSelf: !isBot,
-				Timestamp:       time.Now().UTC(),
-			})
-		}()
+				Timestamp:       receivedAt,
+			}
+			return func() { a.runtime.Submit(ev) }
+		})
 		return
 	}
 
@@ -257,8 +266,12 @@ func (a *Adapter) dispatchFrame(ctx context.Context, raw []byte) {
 		channel = "qq:private:" + uid
 	}
 
-	// Parse message segments asynchronously if forward/reply expansion or image download needs round-trips.
-	go func() {
+	if isGroup && !isMaster && actorName == a.cfg.MasterName {
+		actorName += "(冒充)"
+	}
+
+	// Keep action responses on the WS reader and parse inbound segments off it.
+	a.orderedInbound(channel, func() func() {
 		text, media, addressedSelf, addressedOther, replySummary := a.parseSegments(ctx, env.Message, selfID, gid, 0)
 		if text == "" && len(media) == 0 && strings.TrimSpace(env.RawMessage) != "" {
 			text = strings.TrimSpace(env.RawMessage)
@@ -275,12 +288,12 @@ func (a *Adapter) dispatchFrame(ctx context.Context, raw []byte) {
 			IsBot:            isBot,
 			IsWhitelistedBot: isWhitelistedBot,
 		}
-		if a.tryHandleCommand(ctx, channel, gid, isGroup, actor, env.MessageID.String(), text) {
-			return
+		id := "qq-" + env.MessageID.String()
+		if env.MessageID.String() == "" {
+			id = fmt.Sprintf("qq-received-%d", receivedAt.UnixNano())
 		}
-
-		a.runtime.Submit(core.Event{
-			ID:               "qq-" + env.MessageID.String(),
+		ev := core.Event{
+			ID:               id,
 			Source:           "qq",
 			Channel:          channel,
 			Actor:            actor,
@@ -291,8 +304,41 @@ func (a *Adapter) dispatchFrame(ctx context.Context, raw []byte) {
 			ReplyToSummary:   replySummary,
 			AddressedToSelf:  addressedSelf,
 			AddressedToOther: addressedOther,
-			Timestamp:        time.Now().UTC(),
-		})
+			Timestamp:        receivedAt,
+		}
+		return func() {
+			if err := a.runtime.Engine.RecordIncoming(&ev); err != nil {
+				a.logger.Error("[IN] history write failed", "err", err)
+			}
+			if !a.tryHandleCommand(ctx, gid, isGroup, ev) {
+				a.runtime.Submit(ev)
+			}
+		}
+	})
+}
+
+// orderedInbound overlaps parsing but commits same-channel events in WS order.
+// In particular a fast poke cannot pass a message waiting for get_msg or media.
+func (a *Adapter) orderedInbound(channel string, prepare func() func()) {
+	release := a.runtime.BeginInbound(channel)
+	done := make(chan struct{})
+	a.inboundMu.Lock()
+	previous := a.inboundTail[channel]
+	a.inboundTail[channel] = done
+	a.inboundMu.Unlock()
+	go func() {
+		commit := prepare()
+		if previous != nil {
+			<-previous
+		}
+		commit()
+		release()
+		a.inboundMu.Lock()
+		if a.inboundTail[channel] == done {
+			delete(a.inboundTail, channel)
+		}
+		close(done)
+		a.inboundMu.Unlock()
 	}()
 }
 
@@ -724,8 +770,9 @@ func (a *Adapter) Poke(ctx context.Context, channel, targetUserID string) error 
 	return err
 }
 
-func (a *Adapter) tryHandleCommand(ctx context.Context, channel, gid string, isGroup bool, actor core.Actor, msgID, text string) bool {
-	cmd := strings.TrimSpace(text)
+func (a *Adapter) tryHandleCommand(ctx context.Context, gid string, isGroup bool, ev core.Event) bool {
+	channel, actor := ev.Channel, ev.Actor
+	cmd := strings.TrimSpace(ev.Content)
 	if !strings.HasPrefix(cmd, "/") {
 		return false
 	}
@@ -770,19 +817,11 @@ func (a *Adapter) tryHandleCommand(ctx context.Context, channel, gid string, isG
 			histSummary = "/抽图 " + arg
 		}
 
-		a.runtime.Submit(core.Event{
-			ID:              "gacha-" + msgID,
-			Source:          "qq",
-			Channel:         channel,
-			Actor:           actor,
-			Kind:            "message",
-			Content:         promptText.String(),
-			HistorySummary:  histSummary,
-			PlatformMsgID:   msgID,
-			AddressedToSelf: true,
-			PreloadGroups:   []string{"art"},
-			Timestamp:       time.Now().UTC(),
-		})
+		ev.Content = promptText.String()
+		ev.HistorySummary = histSummary
+		ev.AddressedToSelf = true
+		ev.PreloadGroups = []string{"art"}
+		a.runtime.Submit(ev)
 		return true
 	case "/查询", "/状态", "/status":
 		a.logger.Info("[CMD]", "ch", channel, "cmd", head, "master", isMaster)

@@ -46,15 +46,26 @@ func (s *Store) AppendEvent(ev HistoryEvent) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	seq, err := res.LastInsertId()
-	if err != nil || seq == 0 {
-		_ = s.db.QueryRow(`SELECT seq FROM events WHERE id = ?`, ev.ID).Scan(&seq)
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
 	}
-	return seq, nil
+	if n != 0 {
+		return res.LastInsertId()
+	}
+	var seq int64
+	err = s.db.QueryRow(`SELECT seq FROM events WHERE id = ?`, ev.ID).Scan(&seq)
+	return seq, err
 }
 
 // ChannelEventsAfter returns chronological dialogue events in channel with seq > afterSeq.
 func (s *Store) ChannelEventsAfter(channel string, afterSeq int64, limit int) ([]HistoryEvent, error) {
+	return s.ChannelEventsThrough(channel, afterSeq, 0, limit)
+}
+
+// ChannelEventsThrough excludes user messages received after the current batch
+// while retaining assistant replies completed before the turn starts.
+func (s *Store) ChannelEventsThrough(channel string, afterSeq, userThrough int64, limit int) ([]HistoryEvent, error) {
 	if limit <= 0 {
 		limit = 200
 	}
@@ -62,9 +73,10 @@ func (s *Store) ChannelEventsAfter(channel string, afterSeq int64, limit int) ([
 		`SELECT seq, id, source, channel, role, actor_id, actor_name, kind, content, media_json, ts
 		 FROM events
 		 WHERE channel = ? AND seq > ? AND role IN ('user', 'assistant')
+		 AND (? = 0 OR role = 'assistant' OR seq <= ?)
 		 ORDER BY seq ASC
 		 LIMIT ?`,
-		channel, afterSeq, limit,
+		channel, afterSeq, userThrough, userThrough, limit,
 	)
 	if err != nil {
 		return nil, err

@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -16,6 +15,7 @@ type debounceBucket struct {
 	events    []Event
 	timer     *time.Timer
 	addressed bool
+	revision  uint64
 }
 
 // Runtime wraps Engine + RhythmGuard in a single-writer event loop with per-channel
@@ -28,7 +28,10 @@ type Runtime struct {
 	startedAt time.Time
 	debMu     sync.Mutex
 	pending   map[string]*debounceBucket
-	batches   chan []Event
+	preparing map[string]int
+	queueMu   sync.Mutex
+	batches   [][]Event
+	ready     chan struct{}
 }
 
 // NewRuntime creates the single-writer event runtime.
@@ -42,7 +45,8 @@ func NewRuntime(eng *Engine, guard *RhythmGuard, logger *slog.Logger) *Runtime {
 		Logger:    logger,
 		startedAt: time.Now(),
 		pending:   make(map[string]*debounceBucket),
-		batches:   make(chan []Event, 128),
+		preparing: make(map[string]int),
+		ready:     make(chan struct{}, 1),
 	}
 	eng.onUnflushed = func(evts []Event) {
 		if len(evts) > 0 {
@@ -65,22 +69,31 @@ func (r *Runtime) Submit(ev Event) {
 	if ev.ID == "" {
 		ev.ID = fmt.Sprintf("ev-%d", time.Now().UnixNano())
 	}
+	isChat := isChatEvent(ev)
+	isGroup := strings.Contains(ev.Channel, ":group:")
+	if isChat && isGroup && !ev.Actor.IsBot && !ev.AddressedToSelf && r.Guard != nil && r.Guard.mentionsAlias(strings.ToLower(ev.Content)) {
+		ev.AddressedToSelf = true
+	}
+	if isChat {
+		if err := r.Engine.RecordIncoming(&ev); err != nil {
+			r.Logger.Error("[IN] history write failed", "err", err)
+		}
+		if ev.Source == "qq" && (ev.Actor.IsBot && !ev.Actor.IsWhitelistedBot || r.groupDormant(ev.Channel)) {
+			return
+		}
+	}
 	if r.Guard != nil {
 		r.Guard.NoteIncoming(ev, time.Now())
 	}
-
-	if ev.Kind != "message" || ev.Source == "cli" {
+	if !isChat || ev.Source == "cli" {
 		r.enqueueBatch([]Event{ev})
 		return
 	}
 
-	isGroup := strings.Contains(ev.Channel, ":group:")
-	if isGroup && !ev.Actor.IsBot && !ev.AddressedToSelf && r.Guard != nil && r.Guard.mentionsAlias(strings.ToLower(ev.Content)) {
-		ev.AddressedToSelf = true
-	}
 	isAddressed := !ev.Actor.IsBot && ev.AddressedToSelf
 
 	r.debMu.Lock()
+	defer r.debMu.Unlock()
 	b := r.pending[ev.Channel]
 	if b == nil {
 		b = &debounceBucket{}
@@ -91,8 +104,38 @@ func (r *Runtime) Submit(ev Event) {
 		b.addressed = true
 	}
 
+	r.armDebounceLocked(ev.Channel, b)
+}
+
+// BeginInbound prevents a debounce timer from overtaking frames that have
+// already arrived but are still being parsed. The returned function releases it.
+func (r *Runtime) BeginInbound(channel string) func() {
+	r.debMu.Lock()
+	r.preparing[channel]++
+	r.debMu.Unlock()
+	return func() {
+		r.debMu.Lock()
+		defer r.debMu.Unlock()
+		if r.preparing[channel]--; r.preparing[channel] == 0 {
+			delete(r.preparing, channel)
+			if b := r.pending[channel]; b != nil {
+				r.armDebounceLocked(channel, b)
+			}
+		}
+	}
+}
+
+func (r *Runtime) groupDormant(channel string) bool {
+	gid, group := extractGroupID(channel)
+	return group && r.Guard != nil && !r.Guard.IsGroupActive(gid)
+}
+
+func (r *Runtime) armDebounceLocked(ch string, b *debounceBucket) {
+	if r.preparing[ch] != 0 {
+		return
+	}
 	var delayMs int
-	if !isGroup {
+	if !strings.Contains(ch, ":group:") {
 		delayMs = r.Engine.Config.Rhythm.PrivateDebounceMs
 	} else if b.addressed {
 		delayMs = r.Engine.Config.Rhythm.GroupAddressedDebounceMs
@@ -104,23 +147,27 @@ func (r *Runtime) Submit(ev Event) {
 		b.timer.Stop()
 	}
 	if delay <= 0 {
-		delete(r.pending, ev.Channel)
-		evts := b.events
-		r.debMu.Unlock()
-		r.enqueueBatch(evts)
+		delete(r.pending, ch)
+		r.enqueueBatch(b.events)
 		return
 	}
-	ch := ev.Channel
+	b.revision++
+	revision := b.revision
 	b.timer = time.AfterFunc(delay, func() {
-		r.flushChannel(ch)
+		r.debMu.Lock()
+		defer r.debMu.Unlock()
+		if r.pending[ch] != b || b.revision != revision || r.preparing[ch] != 0 {
+			return
+		}
+		delete(r.pending, ch)
+		r.enqueueBatch(b.events)
 	})
-	r.debMu.Unlock()
 }
 
-// CancelPending clears any buffered debounce events for channel (used by /关闭).
+// CancelPending cancels debounced replies, not the history already written.
 func (r *Runtime) CancelPending(channel string) {
 	r.debMu.Lock()
-	if b, ok := r.pending[channel]; ok {
+	if b := r.pending[channel]; b != nil {
 		if b.timer != nil {
 			b.timer.Stop()
 		}
@@ -129,25 +176,25 @@ func (r *Runtime) CancelPending(channel string) {
 	r.debMu.Unlock()
 }
 
-func (r *Runtime) flushChannel(ch string) {
-	r.debMu.Lock()
-	b := r.pending[ch]
-	delete(r.pending, ch)
-	r.debMu.Unlock()
-	if b != nil && len(b.events) > 0 {
-		r.enqueueBatch(b.events)
+func (r *Runtime) enqueueBatch(batch []Event) {
+	if !r.groupDormant(batch[0].Channel) && r.Engine.TryInterceptActiveTurn(batch) {
+		return
+	}
+	r.queueMu.Lock()
+	r.batches = append(r.batches, batch)
+	r.queueMu.Unlock()
+	select {
+	case r.ready <- struct{}{}:
+	default: // a queued notification already covers this batch
 	}
 }
 
-func (r *Runtime) enqueueBatch(batch []Event) {
-	if r.Engine.TryInterceptActiveTurn(batch) {
-		return
-	}
-	select {
-	case r.batches <- batch:
-	default:
-		r.Logger.Warn("event queue full, dropping incoming batch", "channel", batch[0].Channel)
-	}
+func (r *Runtime) takeBatches() [][]Event {
+	r.queueMu.Lock()
+	defer r.queueMu.Unlock()
+	batches := r.batches
+	r.batches = nil
+	return batches
 }
 
 // Run blocks until ctx is cancelled, driving the wake/consolidation ticker and single-writer loop.
@@ -160,30 +207,20 @@ func (r *Runtime) Run(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		var batch []Event
-		if len(backlog) > 0 {
-			batch = backlog[0]
-			backlog = backlog[1:]
-		} else {
+		if len(backlog) == 0 {
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
-			case batch = <-r.batches:
+			case <-r.ready:
 			}
 		}
-
-		// Drain bursts that accumulated during long turns and coalesce same-channel runs.
-	drain:
-		for {
-			select {
-			case queued := <-r.batches:
-				if len(queued) > 0 {
-					backlog = append(backlog, queued)
-				}
-			default:
-				break drain
-			}
+		backlog = append(backlog, r.takeBatches()...)
+		if len(backlog) == 0 {
+			continue
 		}
+		batch := backlog[0]
+		backlog[0] = nil
+		backlog = backlog[1:]
 		if len(batch) == 0 {
 			continue
 		}
@@ -226,7 +263,6 @@ func (r *Runtime) handleBatch(ctx context.Context, batch []Event) {
 		ragInterest := r.probeRAGInterest(ctx, primary.Channel, batch)
 		eval = r.Guard.Evaluate(primary.Channel, batch, ragInterest, now)
 		if eval.Decision == DecisionStoreOnly {
-			r.persistSkippedBatch(batch)
 			r.Logger.Info("[GUARD] skip",
 				"ch", primary.Channel,
 				"who", primary.Actor.Name,
@@ -358,29 +394,6 @@ func (r *Runtime) probeRAGInterest(ctx context.Context, channel string, batch []
 		sum += h.Relevance
 	}
 	return sum / float64(len(hits))
-}
-
-func (r *Runtime) persistSkippedBatch(batch []Event) {
-	for _, ev := range batch {
-		mediaJSON := "[]"
-		if len(ev.Media) > 0 {
-			if raw, err := json.Marshal(ev.Media); err == nil {
-				mediaJSON = string(raw)
-			}
-		}
-		_, _ = r.Engine.Store.AppendEvent(memory.HistoryEvent{
-			ID:        ev.ID,
-			Source:    ev.Source,
-			Channel:   ev.Channel,
-			Role:      "user",
-			ActorID:   ev.Actor.ID,
-			ActorName: ev.Actor.Name,
-			Kind:      ev.Kind,
-			Content:   ev.Content,
-			MediaJSON: mediaJSON,
-			Timestamp: ev.Timestamp,
-		})
-	}
 }
 
 func (r *Runtime) runTicker(ctx context.Context) {

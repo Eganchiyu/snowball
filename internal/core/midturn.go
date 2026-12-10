@@ -2,11 +2,11 @@ package core
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
 	"snowball/internal/llm"
-	"snowball/internal/memory"
 )
 
 // activeTurnInbox buffers same-channel chat events that arrive while a multi-step
@@ -57,7 +57,11 @@ func (e *Engine) detachActiveTurn(inbox *activeTurnInbox) []Event {
 	return unflushed
 }
 
-// TryInterceptActiveTurn captures incoming same-channel chat batches into the running turn's inbox.
+func isChatEvent(ev Event) bool {
+	return ev.Kind == "message" || ev.Kind == "poke"
+}
+
+// TryInterceptActiveTurn captures same-channel message batches into the running turn's inbox.
 func (e *Engine) TryInterceptActiveTurn(batch []Event) bool {
 	if len(batch) == 0 {
 		return false
@@ -67,7 +71,9 @@ func (e *Engine) TryInterceptActiveTurn(batch []Event) bool {
 		return false
 	}
 	for _, ev := range batch {
-		if ev.Channel != ch || (ev.Kind != "message" && ev.Kind != "poke") {
+		// Keep a poke batch intact for the next turn, including across the
+		// master-only mid-turn steering boundary.
+		if ev.Channel != ch || ev.Kind != "message" {
 			return false
 		}
 	}
@@ -139,17 +145,13 @@ func (e *Engine) injectMidTurnMessages(inbox *activeTurnInbox, messages *[]llm.M
 	var lines strings.Builder
 	lines.WriteString("[刚收到补充消息]")
 	for _, ev := range flushed {
-		_, _ = e.Store.AppendEvent(memory.HistoryEvent{
-			ID:        ev.ID,
-			Source:    ev.Source,
-			Channel:   ev.Channel,
-			Role:      "user",
-			ActorID:   ev.Actor.ID,
-			ActorName: ev.Actor.Name,
-			Kind:      ev.Kind,
-			Content:   ev.Content,
-			Timestamp: ev.Timestamp,
-		})
+		if ev.historySeq == 0 && e.RecordIncoming(&ev) != nil {
+			// Replay the event after this turn instead of consuming an unrecorded input.
+			e.activeMu.Lock()
+			inbox.stash = append(inbox.stash, ev)
+			e.activeMu.Unlock()
+			continue
+		}
 		who := ev.Actor.Name
 		if who == "" {
 			who = ev.Actor.ID
@@ -206,16 +208,27 @@ func CoalesceSameChannelMessages(current []Event, backlog [][]Event) ([]Event, [
 		return current, backlog
 	}
 	ch := current[0].Channel
-	if ch == "" || ch == "internal" || current[0].Kind != "message" {
+	if ch == "" || ch == "internal" || !isChatEvent(current[0]) {
 		return current, backlog
 	}
 	var kept [][]Event
 	for _, next := range backlog {
-		if len(next) > 0 && next[0].Channel == ch && next[0].Kind == "message" {
+		if len(next) > 0 && next[0].Channel == ch && isChatEvent(next[0]) {
 			current = append(current, next...)
 		} else {
 			kept = append(kept, next)
 		}
+	}
+	// A running turn can release older buffered messages after a poke has
+	// already queued. Recover the order in which the inputs were recorded.
+	allRecorded := true
+	for _, ev := range current {
+		allRecorded = allRecorded && ev.historySeq != 0
+	}
+	if allRecorded {
+		sort.SliceStable(current, func(i, j int) bool {
+			return current[i].historySeq < current[j].historySeq
+		})
 	}
 	return current, kept
 }
