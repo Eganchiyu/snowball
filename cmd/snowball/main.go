@@ -367,6 +367,7 @@ func runDaemon(args []string) {
 	var artPool *art.JobPool
 	if cfg.Art.Enabled {
 		artPool = art.NewJobPool(art.NewGenerator(cfg.Art), eng.Sender, rt.Submit, logger)
+		defer artPool.Close()
 	}
 	tools.RegisterBuiltinWithArtPool(eng, artPool)
 

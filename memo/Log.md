@@ -67,3 +67,5 @@
   - 新增 `internal/core/image_index.go`（`ImageIndex` 999 槽环形映射 `001`–`999` -> 本地图片路径，同路径自动复用索引）。
   - 在 `context.go`（Layer 2 入站图片渲染 `[图片 [img:001]]` + `# 运行约定` 提示）与 `engine.go`（Layer 1 落盘保留 `[img:XXX]`、工具回传图自动标号）贯通索引透传。
   - 在 `art_draw`、`art_asset`、`send_message`、`send_master_private` 适配 `[img:XXX]` 解析（无 `master_only` 群聊拦截），`go vet`/`go test`/编译通过并重启 `snowball.service` 生效。
+
+- 2026-12-11：对照 Yuki 迁入 DashScope 生图；Snowball 画图实现参考图顺序绑定和 Magpie 8 图、蒙版、显式参数保护及有界后台任务。定向测试通过，已编译 `bin/snowball-art`；未调用付费生图接口，也未重启服务。

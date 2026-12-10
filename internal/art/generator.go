@@ -4,15 +4,23 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
-	"math/rand"
+	"mime"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
+	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,368 +28,460 @@ import (
 )
 
 const (
-	maxReferenceImages = 4
-	maxRefFileBytes    = 15 * 1024 * 1024
+	maxRefFileBytes      = 15 << 20
+	maxRefTotalBytes     = 64 << 20
+	maxDashScopeRefTotal = 15 << 20
+	maxImageBytes        = 30 << 20
 )
 
-// GenerateRequest holds parameters for one OpenAI-compatible image generation or reference-guided edit.
-type GenerateRequest struct {
-	Prompt         string
-	ReferencePaths []string
-	Size           string
-	AspectRatio    string
-	Quality        string
-	Background     string
-	InputFidelity  string
-	OutputFormat   string
-}
-
-// GenerateResult returns the saved local image path and applied metadata.
-type GenerateResult struct {
+type GeneratedImage struct {
 	FilePath string
 	Size     string
-	Model    string
+	Format   string
 	Bytes    int
 }
 
-// Generator calls OpenAI-compatible /images/generations and /images/edits endpoints directly in Go.
-type Generator struct {
-	cfg        config.ArtConfig
-	httpClient *http.Client
+type GenerateResult struct {
+	Images   []GeneratedImage
+	Model    string
+	Warnings []string
 }
 
-// NewGenerator creates a Generator from ArtConfig.
+// Generator shares a reusable HTTP client. Each call has one deadline, including
+// validation, compatibility retries and downloads.
+type Generator struct {
+	cfg     config.ArtConfig
+	client  *http.Client
+	timeout time.Duration
+}
+
 func NewGenerator(cfg config.ArtConfig) *Generator {
 	timeout := time.Duration(cfg.TimeoutSeconds) * time.Second
 	if timeout <= 0 {
 		timeout = 150 * time.Second
 	}
-	return &Generator{
-		cfg:        cfg,
-		httpClient: &http.Client{Timeout: timeout},
+	cfg.BaseURL = strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	cfg.APIKey, cfg.Model = strings.TrimSpace(cfg.APIKey), strings.TrimSpace(cfg.Model)
+	if strings.TrimSpace(cfg.OutputDir) == "" {
+		cfg.OutputDir = "./workspace/generated"
 	}
+	return &Generator{cfg: cfg, timeout: timeout, client: &http.Client{CheckRedirect: func(r *http.Request, via []*http.Request) error {
+		if via[0].Method != http.MethodGet || len(via) >= 5 || (r.URL.Scheme != "http" && r.URL.Scheme != "https") || r.URL.User != nil {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	}}}
 }
 
-// ResolveImageSize maps aspect_ratio / size inputs to standard OpenAI WIDTHxHEIGHT strings.
-func ResolveImageSize(size, aspectRatio string) string {
-	ar := strings.TrimSpace(strings.ToLower(aspectRatio))
-	switch ar {
-	case "1:1", "square":
-		return "1024x1024"
-	case "2:3", "3:4", "9:16", "portrait", "vertical":
-		return "1024x1536"
-	case "3:2", "4:3", "16:9", "landscape", "horizontal":
-		return "1536x1024"
+// Check validates a request before it consumes a worker or queue slot.
+func (g *Generator) Check(req GenerateRequest) (string, error) {
+	r, err := g.validate(req)
+	if err != nil {
+		return "", err
 	}
-	s := strings.TrimSpace(strings.ToLower(size))
-	s = strings.ReplaceAll(s, "*", "x")
-	if s == "" {
-		return "1024x1024"
-	}
-	return s
+	return g.targetSize(r), nil
 }
 
-type imageAttempt struct {
-	size              string
-	useResponseFormat bool
-	extras            map[string]string
+type imageInfo struct {
+	width, height int
+	format        string
+	alpha         bool
 }
 
-func buildAttempts(size, model string, hasRefs bool, quality, background, inputFidelity, outputFormat string) []imageAttempt {
-	isGPTImage := strings.Contains(strings.ToLower(model), "gpt-image")
-	q := strings.ToLower(strings.TrimSpace(quality))
-	if q != "low" && q != "medium" && q != "high" && q != "auto" {
-		if isGPTImage {
-			q = "high"
-		} else {
-			q = ""
+func inspectImage(r io.Reader) (imageInfo, error) {
+	var head [30]byte
+	n, err := io.ReadFull(r, head[:])
+	if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
+		return imageInfo{}, err
+	}
+	if n == len(head) && string(head[:4]) == "RIFF" && string(head[8:12]) == "WEBP" {
+		var info imageInfo
+		info.format = "webp"
+		switch string(head[12:16]) {
+		case "VP8X":
+			info.width = 1 + int(head[24]) + int(head[25])<<8 + int(head[26])<<16
+			info.height = 1 + int(head[27]) + int(head[28])<<8 + int(head[29])<<16
+			info.alpha = head[20]&0x10 != 0
+		case "VP8L":
+			if head[20] == 0x2f {
+				bits := binary.LittleEndian.Uint32(head[21:25])
+				info.width = int(bits&0x3fff) + 1
+				info.height = int((bits>>14)&0x3fff) + 1
+				info.alpha = bits&(1<<28) != 0
+			}
+		case "VP8 ":
+			if bytes.Equal(head[23:26], []byte{0x9d, 0x01, 0x2a}) {
+				info.width = int(binary.LittleEndian.Uint16(head[26:28]) & 0x3fff)
+				info.height = int(binary.LittleEndian.Uint16(head[28:30]) & 0x3fff)
+			}
+		}
+		if info.width > 0 && info.height > 0 {
+			return info, nil
+		}
+		return imageInfo{}, fmt.Errorf("无效 WebP 数据")
+	}
+	c, format, err := image.DecodeConfig(io.MultiReader(bytes.NewReader(head[:n]), r))
+	if err != nil || (format != "png" && format != "jpeg") || c.Width <= 0 || c.Height <= 0 {
+		return imageInfo{}, fmt.Errorf("仅支持有效 PNG、JPEG 或 WebP 图片")
+	}
+	// DecodeConfig uses RGBAModel for true-color PNG even without alpha.
+	alpha := format == "png" && n >= 26 && (head[25] == 4 || head[25] == 6)
+	if p, ok := c.ColorModel.(color.Palette); ok {
+		for _, entry := range p {
+			_, _, _, a := entry.RGBA()
+			if a != 0xffff {
+				alpha = true
+				break
+			}
 		}
 	}
-	bg := strings.ToLower(strings.TrimSpace(background))
-	if bg != "opaque" && bg != "transparent" && bg != "auto" {
-		if isGPTImage {
-			bg = "opaque"
-		} else {
-			bg = ""
-		}
-	}
-	fid := strings.ToLower(strings.TrimSpace(inputFidelity))
-	if !hasRefs || (fid != "low" && fid != "high") {
-		if hasRefs && isGPTImage {
-			fid = "high"
-		} else {
-			fid = ""
-		}
-	}
-	fmtVal := strings.ToLower(strings.TrimSpace(outputFormat))
-	if fmtVal != "png" && fmtVal != "webp" && fmtVal != "jpeg" {
-		if bg == "transparent" {
-			fmtVal = "png"
-		} else {
-			fmtVal = ""
-		}
-	}
-
-	full := map[string]string{}
-	if q != "" {
-		full["quality"] = q
-	}
-	if bg != "" {
-		full["background"] = bg
-	}
-	if fid != "" {
-		full["input_fidelity"] = fid
-	}
-	if fmtVal != "" {
-		full["output_format"] = fmtVal
-	}
-
-	var out []imageAttempt
-	add := func(sz string, rf bool, ex map[string]string) {
-		cp := make(map[string]string, len(ex))
-		for k, v := range ex {
-			cp[k] = v
-		}
-		out = append(out, imageAttempt{size: sz, useResponseFormat: rf, extras: cp})
-	}
-
-	// Tier 1: full options, then strip input_fidelity/output_format, then quality only, then bare.
-	if len(full) > 0 {
-		add(size, true, full)
-		add(size, false, full)
-	}
-	if q != "" {
-		mid := map[string]string{"quality": q}
-		if bg == "transparent" {
-			mid["background"] = "transparent"
-		}
-		add(size, true, mid)
-		add(size, false, mid)
-	}
-	add(size, true, nil)
-	add(size, false, nil)
-	if size != "1024x1024" {
-		add("1024x1024", true, nil)
-		add("1024x1024", false, nil)
-	}
-	return out
+	return imageInfo{c.Width, c.Height, format, alpha}, nil
 }
 
-// Generate creates an image and writes it to cfg.OutputDir.
-func (g *Generator) Generate(ctx context.Context, req GenerateRequest) (GenerateResult, error) {
-	if !g.cfg.Enabled {
-		return GenerateResult{}, fmt.Errorf("画图功能未启用（art.enabled=false）")
-	}
-	if strings.TrimSpace(g.cfg.BaseURL) == "" || strings.TrimSpace(g.cfg.APIKey) == "" || strings.TrimSpace(g.cfg.Model) == "" {
-		return GenerateResult{}, fmt.Errorf("画图配置不完整（需配置 art.base_url / api_key / model）")
-	}
-	prompt := strings.TrimSpace(req.Prompt)
-	if prompt == "" {
-		return GenerateResult{}, fmt.Errorf("prompt 不能为空")
-	}
-	if len(req.ReferencePaths) > maxReferenceImages {
-		return GenerateResult{}, fmt.Errorf("参考图最多支持 %d 张", maxReferenceImages)
-	}
+type upload struct {
+	file *os.File
+	info imageInfo
+	size int64
+}
 
-	size := ResolveImageSize(req.Size, req.AspectRatio)
-	attempts := buildAttempts(size, g.cfg.Model, len(req.ReferencePaths) > 0, req.Quality, req.Background, req.InputFidelity, req.OutputFormat)
-
-	var lastErr error
-	var imgBytes []byte
-	var usedSize string
-
-	for i, att := range attempts {
-		var status int
-		var data []byte
-		var err error
-		if len(req.ReferencePaths) == 0 {
-			status, data, err = g.callGenerations(ctx, prompt, att)
-		} else {
-			status, data, err = g.callEdits(ctx, prompt, req.ReferencePaths, att)
+func (r *GenerateRequest) pinInputs() error {
+	paths := make([]string, 0, len(r.References)+1)
+	for _, ref := range r.References {
+		paths = append(paths, ref.Path)
+	}
+	if r.MaskPath != "" {
+		paths = append(paths, r.MaskPath)
+	}
+	r.inputs = make([]os.FileInfo, 0, len(paths))
+	for i, path := range paths {
+		st, err := os.Stat(path)
+		if err != nil || !st.Mode().IsRegular() {
+			return fmt.Errorf("输入图 %d 不存在或不是普通文件", i+1)
 		}
-		if err == nil {
-			imgBytes = data
-			usedSize = att.size
-			break
+		r.inputs = append(r.inputs, st)
+	}
+	return nil
+}
+
+func (r GenerateRequest) inputAt(i int) os.FileInfo {
+	if i < len(r.inputs) {
+		return r.inputs[i]
+	}
+	return nil
+}
+
+func openUpload(path string, maxBytes int64, pinned os.FileInfo) (upload, error) {
+	st, err := os.Stat(path)
+	if err != nil || !st.Mode().IsRegular() {
+		return upload{}, fmt.Errorf("图片不存在或不是普通文件")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return upload{}, fmt.Errorf("无法打开图片")
+	}
+	st, err = f.Stat()
+	if err != nil || !st.Mode().IsRegular() || st.Size() <= 0 || st.Size() > maxBytes {
+		f.Close()
+		return upload{}, fmt.Errorf("图片须为非空普通文件且不超过 %d MiB", maxBytes>>20)
+	}
+	if pinned != nil && (!os.SameFile(st, pinned) || st.Size() != pinned.Size() || !st.ModTime().Equal(pinned.ModTime())) {
+		f.Close()
+		return upload{}, fmt.Errorf("图片在排队期间已被替换，请重新选图")
+	}
+	info, err := inspectImage(io.NewSectionReader(f, 0, st.Size()))
+	if err != nil {
+		f.Close()
+		return upload{}, err
+	}
+	return upload{f, info, st.Size()}, nil
+}
+
+func (u upload) reader() io.Reader { return io.NewSectionReader(u.file, 0, u.size) }
+
+func (g *Generator) Generate(parent context.Context, req GenerateRequest) (GenerateResult, error) {
+	req, err := g.validate(req)
+	if err != nil {
+		return GenerateResult{}, err
+	}
+	ctx, cancel := context.WithTimeout(parent, g.timeout)
+	defer cancel()
+	refs := make([]upload, 0, len(req.References))
+	defer func() {
+		for _, ref := range refs {
+			ref.file.Close()
 		}
-		lastErr = err
-		if status == http.StatusBadRequest && i+1 < len(attempts) {
+	}()
+	var total int64
+	limit := int64(maxRefTotalBytes)
+	if g.protocol() == "dashscope" {
+		limit = maxDashScopeRefTotal
+	}
+	for i, ref := range req.References {
+		u, err := openUpload(ref.Path, maxRefFileBytes, req.inputAt(i))
+		if err != nil {
+			return GenerateResult{}, fmt.Errorf("参考图 %d：%w", i+1, err)
+		}
+		refs = append(refs, u)
+		total += u.size
+		if total > limit {
+			return GenerateResult{}, fmt.Errorf("参考图合计不能超过 %d MiB", limit>>20)
+		}
+	}
+	var mask *upload
+	if req.MaskPath != "" {
+		u, err := openUpload(req.MaskPath, 4<<20, req.inputAt(len(refs)))
+		if err != nil {
+			return GenerateResult{}, fmt.Errorf("蒙版：%w", err)
+		}
+		defer u.file.Close()
+		if u.info.format != "png" || !u.info.alpha || u.info.width != refs[0].info.width || u.info.height != refs[0].info.height {
+			return GenerateResult{}, fmt.Errorf("蒙版须为与第一张参考图尺寸一致的带透明通道 PNG")
+		}
+		mask = &u
+	}
+	prompt := req.Prompt
+	if legend := referenceLegend(req.References); legend != "" {
+		prompt = legend + "\n\n" + prompt
+	}
+	res := GenerateResult{Model: g.cfg.Model}
+	var items []imageItem
+	if g.protocol() == "dashscope" {
+		items, err = g.callDashScope(ctx, req, prompt, refs)
+	} else {
+		items, res.Warnings, err = g.callOpenAI(ctx, req, prompt, refs, mask)
+	}
+	if err != nil {
+		return res, err
+	}
+	for i, item := range items[:min(len(items), req.Count)] {
+		output, warning, err := g.saveImage(ctx, req, item)
+		if err != nil {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("第 %d 张：%v", i+1, err))
 			continue
 		}
-		return GenerateResult{}, err
-	}
-	if len(imgBytes) == 0 {
-		if lastErr == nil {
-			lastErr = fmt.Errorf("图像接口未返回有效图片数据")
+		res.Images = append(res.Images, output)
+		if warning != "" {
+			res.Warnings = append(res.Warnings, warning)
 		}
-		return GenerateResult{}, lastErr
 	}
-
-	outDir := g.cfg.OutputDir
-	if err := os.MkdirAll(outDir, 0o755); err != nil {
-		return GenerateResult{}, err
+	if len(res.Images) == 0 {
+		if len(res.Warnings) > 0 {
+			return res, fmt.Errorf("没有可交付成图：%s", strings.Join(res.Warnings, "；"))
+		}
+		return res, fmt.Errorf("模型没有返回成图")
 	}
-	ext := detectExt(imgBytes)
-	fname := fmt.Sprintf("yuki_art_%s_%04x%s", time.Now().Format("20060102_150405"), rand.Intn(0xffff), ext)
-	dst := filepath.Join(outDir, fname)
-	if err := os.WriteFile(dst, imgBytes, 0o644); err != nil {
-		return GenerateResult{}, err
+	if len(res.Images) != req.Count {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("请求 %d 张，实际交付 %d 张（未自动补扣调用）", req.Count, len(res.Images)))
 	}
-	absPath, _ := filepath.Abs(dst)
-	return GenerateResult{
-		FilePath: absPath,
-		Size:     usedSize,
-		Model:    g.cfg.Model,
-		Bytes:    len(imgBytes),
-	}, nil
+	return res, nil
 }
 
-func (g *Generator) callGenerations(ctx context.Context, prompt string, att imageAttempt) (int, []byte, error) {
-	payload := map[string]any{
-		"model":  g.cfg.Model,
-		"prompt": prompt,
-		"n":      1,
-		"size":   att.size,
-	}
-	if att.useResponseFormat {
-		payload["response_format"] = "b64_json"
-	}
-	for k, v := range att.extras {
-		payload[k] = v
-	}
-	rawBody, err := json.Marshal(payload)
-	if err != nil {
-		return 0, nil, err
-	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, g.cfg.BaseURL+"/images/generations", bytes.NewReader(rawBody))
-	if err != nil {
-		return 0, nil, err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Authorization", "Bearer "+g.cfg.APIKey)
-	return g.executeAndDecode(ctx, httpReq)
+type imageItem struct {
+	B64 string `json:"b64_json"`
+	URL string `json:"url"`
 }
 
-func (g *Generator) callEdits(ctx context.Context, prompt string, refPaths []string, att imageAttempt) (int, []byte, error) {
-	var body bytes.Buffer
-	mw := multipart.NewWriter(&body)
+type rejected struct {
+	status        int
+	detail, param string
+}
 
-	_ = mw.WriteField("model", g.cfg.Model)
-	_ = mw.WriteField("prompt", prompt)
-	_ = mw.WriteField("n", "1")
-	_ = mw.WriteField("size", att.size)
-	if att.useResponseFormat {
-		_ = mw.WriteField("response_format", "b64_json")
+func (e *rejected) Error() string {
+	if e.param != "" {
+		return fmt.Sprintf("生图端点 HTTP %d，拒绝参数 %s", e.status, e.param)
 	}
-	for k, v := range att.extras {
-		_ = mw.WriteField(k, v)
-	}
+	return fmt.Sprintf("生图端点 HTTP %d", e.status)
+}
 
-	fieldName := "image"
-	if len(refPaths) > 1 {
-		fieldName = "image[]"
+func (g *Generator) post(ctx context.Context, endpoint, contentType string, body io.Reader, size int64, dest any) error {
+	r, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, body)
+	if err != nil {
+		return fmt.Errorf("创建生图请求失败")
 	}
-	for _, p := range refPaths {
-		raw, err := os.ReadFile(p)
+	r.ContentLength = size
+	r.Header.Set("Content-Type", contentType)
+	r.Header.Set("Authorization", "Bearer "+g.cfg.APIKey)
+	resp, err := g.client.Do(r)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("无法连接生图端点")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+		e := &rejected{status: resp.StatusCode, detail: normalize(string(raw))}
+		var api struct {
+			Error struct {
+				Param string `json:"param"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(raw, &api) == nil {
+			e.param = api.Error.Param
+		}
+		if r := optionRE.FindString(e.param); r != e.param {
+			e.param = ""
+		}
+		return e
+	}
+	// Decode as a stream and bound the aggregate for up to four base64 images.
+	reader := &io.LimitedReader{R: resp.Body, N: int64(maxOutputs*(base64.StdEncoding.EncodedLen(maxImageBytes)+4096)) + 65536}
+	dec := json.NewDecoder(reader)
+	if err := dec.Decode(dest); err != nil || reader.N == 0 {
+		return fmt.Errorf("图像接口返回不可解析或超限的数据")
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF || reader.N == 0 {
+		return fmt.Errorf("图像接口返回多余或超限的数据")
+	}
+	return nil
+}
+
+func (g *Generator) saveImage(ctx context.Context, req GenerateRequest, item imageItem) (GeneratedImage, string, error) {
+	var stream io.Reader
+	if item.B64 != "" {
+		if len(item.B64) > base64.StdEncoding.EncodedLen(maxImageBytes) {
+			return GeneratedImage{}, "", fmt.Errorf("成图超过 30 MiB")
+		}
+		stream = base64.NewDecoder(base64.StdEncoding, strings.NewReader(item.B64))
+	} else {
+		u, err := url.Parse(item.URL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
+			return GeneratedImage{}, "", fmt.Errorf("缺少有效成图数据或下载地址")
+		}
+		r, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 		if err != nil {
-			return 0, nil, fmt.Errorf("读取参考图失败 %s: %w", p, err)
+			return GeneratedImage{}, "", fmt.Errorf("无效成图下载地址")
 		}
-		if len(raw) == 0 || len(raw) > maxRefFileBytes {
-			return 0, nil, fmt.Errorf("参考图体积异常: %s", p)
+		resp, err := g.client.Do(r)
+		if err != nil {
+			return GeneratedImage{}, "", fmt.Errorf("成图下载失败")
 		}
-		mime := http.DetectContentType(raw)
-		if !strings.HasPrefix(mime, "image/") {
-			mime = "image/png"
+		defer resp.Body.Close()
+		if resp.StatusCode/100 != 2 {
+			return GeneratedImage{}, "", fmt.Errorf("成图下载 HTTP %d", resp.StatusCode)
 		}
+		stream = resp.Body
+	}
+	dir, err := filepath.Abs(g.cfg.OutputDir)
+	if err != nil {
+		return GeneratedImage{}, "", err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return GeneratedImage{}, "", err
+	}
+	f, err := os.CreateTemp(dir, ".art-*")
+	if err != nil {
+		return GeneratedImage{}, "", err
+	}
+	defer func() { f.Close(); os.Remove(f.Name()) }()
+	n, err := io.Copy(f, io.LimitReader(stream, maxImageBytes+1))
+	if err != nil {
+		return GeneratedImage{}, "", fmt.Errorf("读取或存储成图失败")
+	}
+	if n > maxImageBytes {
+		return GeneratedImage{}, "", fmt.Errorf("成图超过 30 MiB")
+	}
+	info, err := inspectImage(io.NewSectionReader(f, 0, n))
+	if err != nil {
+		return GeneratedImage{}, "", fmt.Errorf("成图格式异常：%w", err)
+	}
+	actual := fmt.Sprintf("%dx%d", info.width, info.height)
+	if req.OutputFormat != "" && req.OutputFormat != info.format {
+		return GeneratedImage{}, "", fmt.Errorf("请求 %s，端点返回 %s", req.OutputFormat, info.format)
+	}
+	if req.Background == "transparent" && !info.alpha {
+		return GeneratedImage{}, "", fmt.Errorf("端点返回的图片不含透明通道")
+	}
+	if req.Size != "" && req.Size != "auto" && actual != ResolveImageSize(req.Size, "") {
+		return GeneratedImage{}, "", fmt.Errorf("请求尺寸 %s，端点实际返回 %s", ResolveImageSize(req.Size, ""), actual)
+	}
+	var warning string
+	if req.Size == "" && req.AspectRatio != "" {
+		tw, th := dimensions(ratios[req.AspectRatio])
+		a, b := int64(info.width)*int64(th), int64(info.height)*int64(tw)
+		if max(a, b)*100 > min(a, b)*102 {
+			return GeneratedImage{}, "", fmt.Errorf("请求画幅 %s，端点实际返回 %s", req.AspectRatio, actual)
+		}
+	} else if req.Size == "" && actual != "1024x1024" {
+		warning = fmt.Sprintf("默认 1024x1024，上游实际返回 %s", actual)
+	}
+	if err := ctx.Err(); err != nil {
+		return GeneratedImage{}, "", err
+	}
+	if err := f.Close(); err != nil {
+		return GeneratedImage{}, "", err
+	}
+	ext := info.format
+	if ext == "jpeg" {
+		ext = "jpg"
+	}
+	path := filepath.Join(dir, "yuki_art_"+time.Now().UTC().Format("20060102_150405")+"_"+strings.TrimPrefix(filepath.Base(f.Name()), ".art-")+"."+ext)
+	if err := os.Rename(f.Name(), path); err != nil {
+		return GeneratedImage{}, "", err
+	}
+	return GeneratedImage{FilePath: path, Size: actual, Format: info.format, Bytes: int(n)}, warning, nil
+}
+
+func (g *Generator) multipart(ctx context.Context, fields map[string]string, refs []upload, mask *upload, dest any) error {
+	var headers bytes.Buffer
+	mw := multipart.NewWriter(&headers)
+	keys := make([]string, 0, len(fields))
+	for k := range fields {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if err := mw.WriteField(k, fields[k]); err != nil {
+			return err
+		}
+	}
+	var pieces []io.Reader
+	var size int64
+	flush := func() {
+		data := bytes.Clone(headers.Bytes())
+		size += int64(len(data))
+		pieces = append(pieces, bytes.NewReader(data))
+		headers.Reset()
+	}
+	add := func(field, name string, u upload) error {
 		h := make(textproto.MIMEHeader)
-		h.Set("Content-Disposition", fmt.Sprintf(`form-data; name=%q; filename=%q`, fieldName, filepath.Base(p)))
-		h.Set("Content-Type", mime)
-		pw, err := mw.CreatePart(h)
-		if err != nil {
-			return 0, nil, err
+		h.Set("Content-Disposition", mime.FormatMediaType("form-data", map[string]string{"name": field, "filename": name}))
+		h.Set("Content-Type", "image/"+u.info.format)
+		if _, err := mw.CreatePart(h); err != nil {
+			return err
 		}
-		if _, err := pw.Write(raw); err != nil {
-			return 0, nil, err
+		flush()
+		size += u.size
+		pieces = append(pieces, u.reader())
+		return nil
+	}
+	for i, u := range refs {
+		if err := add(g.editField(len(refs)), fmt.Sprintf("reference-%02d.%s", i+1, u.info.format), u); err != nil {
+			return err
+		}
+	}
+	if mask != nil {
+		if err := add("mask", "mask.png", *mask); err != nil {
+			return err
 		}
 	}
 	if err := mw.Close(); err != nil {
-		return 0, nil, err
+		return err
 	}
-
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, g.cfg.BaseURL+"/images/edits", &body)
-	if err != nil {
-		return 0, nil, err
-	}
-	httpReq.Header.Set("Content-Type", mw.FormDataContentType())
-	httpReq.Header.Set("Authorization", "Bearer "+g.cfg.APIKey)
-	return g.executeAndDecode(ctx, httpReq)
+	flush()
+	return g.post(ctx, g.cfg.BaseURL+"/images/edits", mw.FormDataContentType(), io.MultiReader(pieces...), size, dest)
 }
 
-func (g *Generator) executeAndDecode(ctx context.Context, httpReq *http.Request) (int, []byte, error) {
-	resp, err := g.httpClient.Do(httpReq)
-	if err != nil {
-		return 0, nil, err
-	}
-	defer resp.Body.Close()
-
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 40*1024*1024))
-	if err != nil {
-		return resp.StatusCode, nil, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		msg := strings.TrimSpace(string(raw))
-		if len(msg) > 400 {
-			msg = msg[:400] + "..."
+func intFields(fields map[string]string) map[string]any {
+	payload := make(map[string]any, len(fields))
+	for k, v := range fields {
+		if k == "n" || k == "seed" {
+			payload[k], _ = strconv.ParseInt(v, 10, 64)
+		} else {
+			payload[k] = v
 		}
-		return resp.StatusCode, nil, fmt.Errorf("images API HTTP %d: %s", resp.StatusCode, msg)
 	}
-
-	var parsed struct {
-		Data []struct {
-			B64JSON string `json:"b64_json"`
-			URL     string `json:"url"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &parsed); err != nil || len(parsed.Data) == 0 {
-		return resp.StatusCode, nil, fmt.Errorf("图像接口返回格式异常: %s", strings.TrimSpace(string(raw[:min(300, len(raw))])))
-	}
-	item := parsed.Data[0]
-	if s := strings.TrimSpace(item.B64JSON); s != "" {
-		dec, derr := base64.StdEncoding.DecodeString(s)
-		if derr != nil {
-			return resp.StatusCode, nil, fmt.Errorf("解码 b64_json 失败: %w", derr)
-		}
-		return resp.StatusCode, dec, nil
-	}
-	if u := strings.TrimSpace(item.URL); u != "" {
-		dlReq, derr := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-		if derr != nil {
-			return resp.StatusCode, nil, derr
-		}
-		dlResp, derr := g.httpClient.Do(dlReq)
-		if derr != nil {
-			return resp.StatusCode, nil, fmt.Errorf("下载生成图失败: %w", derr)
-		}
-		defer dlResp.Body.Close()
-		if dlResp.StatusCode < 200 || dlResp.StatusCode >= 300 {
-			return dlResp.StatusCode, nil, fmt.Errorf("下载生成图 HTTP %d", dlResp.StatusCode)
-		}
-		imgBytes, derr := io.ReadAll(io.LimitReader(dlResp.Body, 30*1024*1024))
-		if derr != nil {
-			return dlResp.StatusCode, nil, derr
-		}
-		return resp.StatusCode, imgBytes, nil
-	}
-	return resp.StatusCode, nil, fmt.Errorf("图像接口未返回 b64_json 或 url")
-}
-
-func detectExt(raw []byte) string {
-	switch http.DetectContentType(raw) {
-	case "image/jpeg":
-		return ".jpg"
-	case "image/webp":
-		return ".webp"
-	default:
-		return ".png"
-	}
+	return payload
 }

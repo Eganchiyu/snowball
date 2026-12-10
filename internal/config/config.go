@@ -76,6 +76,11 @@ type ArtConfig struct {
 	ZakoDir        string   `yaml:"zako_dir"`        // optional read-only path to zako prompts.db + tag_map.sqlite
 	GachaRatings   []string `yaml:"gacha_ratings"`   // default ["G", "S", "Q"] (never E)
 	ZakoShare      float64  `yaml:"zako_share"`      // default 0.90
+	Protocol       string   `yaml:"protocol"`        // auto, openai, dashscope
+	MaxConcurrent  int      `yaml:"max_concurrent"`  // default 2
+	MaxQueued      int      `yaml:"max_queued"`      // default 16
+	MaxReferences  int      `yaml:"max_references"`  // default 8 for Magpie Studio, 4 elsewhere
+	EditImageField string   `yaml:"edit_image_field"` // auto, image, image[]
 }
 
 // MaidConfig configures Snowball's dual-mode background maid pool (in-process subagent + host DSH CLI).

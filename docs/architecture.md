@@ -123,10 +123,11 @@ seed/
   - `read_document`（并发安全 Eager 工具）：直读本地与 `workspace/group_files/` 下载的群文件，PDF 走宿主机 `pdfinfo`/`pdftotext`（支持按页切片），Word `.docx` / Excel `.xlsx` / PPT `.pptx` 全纯 Go 标准库解析，Markdown/HTML/JSON/CSV/代码支持 `offset` 分页并屏蔽敏感密钥路径。
 - **表情包发送（`internal/memory/stickers.go`）**：66 张已标注原图 + 768d 向量，结合语义点积、情绪标签与最近 4 张去重惩罚自然选图；双兼容 `send_message(meme="...")` 与 `[MEME:xxx]`，走 `base64://` + `sub_type: 1`。
 - **纯 Go 原生画图、异步生图池与 KV-Cache 友好软聚焦（`internal/art/`、`internal/core/focus.go` & `internal/tools/art.go`）**：
-  - 默认注册为延迟工具组 `art`（`art_draw` / `art_gacha` / `art_asset` / `art_finish`），Layer 0 仅占 1 行摘要、Eager 工具列表与顺序 100% 恒定（追加式挂载，保住上游 Prompt KV Cache）；
-  - **完整迁移 Yuki 艺术总监体系**：首次进入 `art` 软聚焦（`load_tools(["art"])` 或首次 `/抽图`）时一次性注入完整「二次元艺术总监生图指南」+ 15 套角色立绘目录；`art_draw` 支持 `assets`/`image_paths`/`aspect_ratio`/`quality`/`background`（默认 `opaque` 铁律）/`input_fidelity`（默认 `high`）与 ≥2 张参考图自动前置 `image 1 = ... / image 2 = ...` 防串脸绑定；
-  - **异步非阻塞生图池（`art.JobPool`）**：`art_draw` 立刻返回不卡群聊，同群可并行；后台画完自动发图并投递 `art_done` 事件携成品预览给 Yuki 视觉自检（Layer 2 附 `[后台画图中]` 进度行）；
-  - **零上下文残余与省 Token 设计**：软聚焦租约（默认连续 4 轮未用自动收起，或调 `art_finish` 立刻收起）使连续 `/抽图` 与多轮改图跳过重复灌入 ~900 tokens 长指南，仅在 Layer 2 附 ~45 tokens 轻量 1 行提醒；长指南与成品预览均不写入 `state.db::events`（通过 `Event.HistorySummary` 仅落盘 1 行短记录）。
+  - 延迟挂载 `art_draw` / `art_gacha` / `art_asset` / `art_finish`，守护进程另有 `art_job` 查询/停止。Layer 0 只放摘要；软聚焦首次进入注入 Yuki 艺术总监指南，空闲 4 轮或 `art_finish` 收起画板，**不取消**已提交任务。长指南与预览不进入冻结历史，只记录简短结果。
+  - **参考图与编辑**：优先用单一、有序的 `references` 列表（支持 `{"ref":"[img:001]","role":"原图"}`，可混用立绘、会话图和成品）；兼容字段按 `assets → references → image_paths` 合并。重复路径报错而不暗中重编号；绑定说明和二进制附件共用同一顺序。等待期间文件如果被替换，任务报错而不上传错图。`mask_path` 绑定第一张底图；OpenAI multipart 流式读取文件，不拼接整份内存上传体。
+  - **端点协议**：OpenAI Images 与 Yuki 的 DashScope `wan` 多模态协议；`art.protocol` 可覆盖自动选择。当前 Magpie 部署的[公开 Studio](https://magpieimage.sualoom.com/)（网关 3.2.11）可添加 8 张参考图，UI 重复使用 `image` 字段；公开 `/openapi.json` 未声明 `/v1/images/edits` 服务端硬上限，8 张是客户端采用的公开 UI 边界，非实际生图验证结果。其他端点默认 4 张，多图字段默认 `image[]`；可配置 `art.max_references` 和 `art.edit_image_field`。OpenAI 路径单张 15 MiB、合计 64 MiB；DashScope 合计 15 MiB。
+  - **参数与回调**：默认单图，显式 `n` 最多 4；常用画幅（含 16:9/9:16）、显式像素尺寸、质量、保真度、背景、格式与种子按端点支持传递。只在上游明确拒绝默认参数时兼容回退，显式要求不剥离；以成图头实际读出的尺寸/编码核对交付。种子、画质和保真度仅能确认已提交，不能验证后端是否真的使用。生成、兼容重试及取图共享 `art.timeout_seconds`，不因超时/网络失败自动再次生图。
+  - **异步任务**：默认 2 个并行、16 个等待，同群不阻塞聊天；状态可查，排队或生成中可取消本地任务（不保证撤销上游或费用）。完成后分别记录每张发送结果、回调预览，并支持 `auto_send=false` 留作海报。任务记录仅保留在进程内，成品独立落盘。
 - **浏览器自动化（`sidecars/browser_mcp/server.py`）**：轻量 stdio MCP Sidecar 零拷贝封装 Yuki v2 成熟 CDP 引擎（复用宿主机 Chrome 9222 登录态 + `127.0.0.1:8779` `/chrome/start`/`/chrome/stop` 按需自动启停 + 180s 闲置自动回收，绝不误杀机主 Chrome），暴露 `open`/`action`/`close`（支持声明式 `steps` 操作链、Top 24 + 原生无障碍树双 HUD、720p/高清 SoM 标注截图），默认懒加载为延迟组 `browser`。
 - **双模后台小女仆（`internal/core/maid.go`）**：保留会话内 `#1/#2` 编号并行、Layer 2 在跑进度提示、`stop_maid` 协程+进程组 `SIGKILL` 硬叫停（取消绝不回报）；同时支持 `subagent` 与宿主机直连 `dsh`。
 - **标准 MCP 客户端（`internal/mcp/client.go`）**：支持 stdio 与 Streamable HTTP JSON-RPC 2.0，默认以 `DeferredToolGroup` 懒加载注册，支持文本与 base64 图片多模态回传。

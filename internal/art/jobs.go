@@ -5,224 +5,319 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"snowball/internal/core"
 )
 
-// JobMeta captures compact human-readable metadata for one async drawing job.
+const keptArtJobs = 40
+
 type JobMeta struct {
 	Channel       string
 	Actor         core.Actor
 	UsedAssets    []string
 	Note          string
-	AspectRatio   string
-	Background    string
-	Quality       string
-	Prompt        string
-	SkipAutoSend  bool     // when true, do not auto-send raw artwork (e.g. illustration meant to be embedded in a poster)
-	PreloadGroups []string // optional deferred groups to pre-load on art_done callback
+	SkipAutoSend  bool
+	PreloadGroups []string
 }
 
-// Job tracks one in-flight or completed background artwork generation.
 type Job struct {
 	ID         string
-	Channel    string
-	Prompt     string
 	Meta       JobMeta
-	Status     string // "running" | "done" | "failed"
-	FilePath   string
-	Error      string
+	Status     string // queued | running | cancelling | delivering | done | failed | cancelled
+	CreatedAt  time.Time
 	StartedAt  time.Time
 	FinishedAt time.Time
+	Result     GenerateResult
+	Sent       []bool
+	Error      string
 }
 
-// JobPool runs image generations asynchronously so QQ chat is never blocked for 30-90s,
-// delivers finished artworks automatically via Engine.Sender, and submits an art_done
-// callback event carrying the image preview for visual self-inspection.
+type jobEntry struct {
+	Job
+	req    GenerateRequest
+	cancel context.CancelFunc
+}
+
 type JobPool struct {
-	gen      *Generator
-	sender   core.Sender
-	onEvent  func(core.Event)
-	logger   *slog.Logger
-	seq      atomic.Int64
-	mu       sync.Mutex
-	jobs     map[string]*Job
-	jobOrder []string
+	gen                   *Generator
+	sender                core.Sender
+	onEvent               func(core.Event)
+	logger                *slog.Logger
+	ctx                   context.Context
+	cancel                context.CancelFunc
+	maxRunning, maxQueued int
+	mu                    sync.Mutex
+	seq                   uint64
+	running               int
+	jobs                  map[string]*jobEntry
+	queue                 []*jobEntry
+	finished              []string
 }
 
-// NewJobPool creates an async art generation pool.
 func NewJobPool(gen *Generator, sender core.Sender, onEvent func(core.Event), logger *slog.Logger) *JobPool {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &JobPool{
-		gen:     gen,
-		sender:  sender,
-		onEvent: onEvent,
-		logger:  logger,
-		jobs:    make(map[string]*Job),
+	workers, queued := gen.cfg.MaxConcurrent, gen.cfg.MaxQueued
+	if workers <= 0 {
+		workers = 2
 	}
+	if queued <= 0 {
+		queued = 16
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &JobPool{gen: gen, sender: sender, onEvent: onEvent, logger: logger, ctx: ctx, cancel: cancel,
+		maxRunning: workers, maxQueued: queued, jobs: make(map[string]*jobEntry)}
 }
 
-// Submit launches an async generation goroutine and returns immediately.
-func (p *JobPool) Submit(req GenerateRequest, meta JobMeta) *Job {
-	id := fmt.Sprintf("art-%d", p.seq.Add(1))
-	job := &Job{
-		ID:        id,
-		Channel:   meta.Channel,
-		Prompt:    meta.Prompt,
-		Meta:      meta,
-		Status:    "running",
-		StartedAt: time.Now(),
-	}
+func (p *JobPool) Close() {
 	p.mu.Lock()
-	p.jobs[id] = job
-	p.jobOrder = append(p.jobOrder, id)
-	if len(p.jobOrder) > 40 {
-		drop := p.jobOrder[0]
-		p.jobOrder = p.jobOrder[1:]
-		if j := p.jobs[drop]; j != nil && j.Status != "running" {
-			delete(p.jobs, drop)
-		}
+	defer p.mu.Unlock()
+	p.cancel()
+	for _, j := range p.queue {
+		p.finishLocked(j, "cancelled")
 	}
-	p.mu.Unlock()
-
-	p.logger.Info("[ART] job queued", "id", id, "ch", meta.Channel, "assets", strings.Join(meta.UsedAssets, ","))
-	go p.runJob(job, req)
-	return job
+	p.queue = nil
 }
 
-// ActiveSummary returns a compact Layer-2 progress line if this channel has running art jobs.
-func (p *JobPool) ActiveSummary(channel string, now time.Time) string {
-	if p == nil {
-		return ""
+func (p *JobPool) Submit(req GenerateRequest, meta JobMeta) (Job, error) {
+	req, err := p.gen.validate(req)
+	if err != nil {
+		return Job{}, err
+	}
+	if err := req.pinInputs(); err != nil {
+		return Job{}, err
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	var lines []string
-	for _, id := range p.jobOrder {
-		j := p.jobs[id]
-		if j == nil || j.Channel != channel || j.Status != "running" {
+	if p.ctx.Err() != nil {
+		return Job{}, fmt.Errorf("画板正在关闭")
+	}
+	if len(p.queue) >= p.maxQueued {
+		return Job{}, fmt.Errorf("画图等待队列已满（%d 个），本次未提交", p.maxQueued)
+	}
+	p.seq++
+	now := time.Now()
+	id := fmt.Sprintf("art-%d-%d", now.UnixNano(), p.seq)
+	req.References = slices.Clone(req.References)
+	if req.Seed != nil {
+		seed := *req.Seed
+		req.Seed = &seed
+	}
+	meta.UsedAssets, meta.PreloadGroups = slices.Clone(meta.UsedAssets), slices.Clone(meta.PreloadGroups)
+	j := &jobEntry{Job: Job{ID: id, Meta: meta, Status: "queued", CreatedAt: now}, req: req}
+	p.jobs[id] = j
+	p.queue = append(p.queue, j)
+	p.dispatchLocked()
+	return snapshot(j), nil
+}
+
+func (p *JobPool) dispatchLocked() {
+	for p.ctx.Err() == nil && p.running < p.maxRunning && len(p.queue) > 0 {
+		j := p.queue[0]
+		p.queue[0] = nil
+		p.queue = p.queue[1:]
+		ctx, cancel := context.WithCancel(p.ctx)
+		j.cancel, j.Status, j.StartedAt = cancel, "running", time.Now()
+		p.running++
+		go p.run(ctx, j)
+	}
+}
+
+func (p *JobPool) finishLocked(j *jobEntry, status string) {
+	j.Status, j.FinishedAt = status, time.Now()
+	j.req = GenerateRequest{}
+	p.finished = append(p.finished, j.ID)
+	if len(p.finished) > keptArtJobs {
+		delete(p.jobs, p.finished[0])
+		p.finished = p.finished[1:]
+	}
+}
+
+func snapshot(j *jobEntry) Job {
+	copy := j.Job
+	copy.Meta.PreloadGroups, copy.Meta.UsedAssets = slices.Clone(copy.Meta.PreloadGroups), slices.Clone(copy.Meta.UsedAssets)
+	copy.Result.Images, copy.Result.Warnings, copy.Sent = slices.Clone(copy.Result.Images), slices.Clone(copy.Result.Warnings), slices.Clone(copy.Sent)
+	return copy
+}
+
+func (p *JobPool) Get(channel, id string) (Job, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	j := p.jobs[id]
+	if j == nil || j.Meta.Channel != channel {
+		return Job{}, false
+	}
+	return snapshot(j), true
+}
+
+func (p *JobPool) Cancel(channel, actor, id string, isMaster bool) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	j := p.jobs[id]
+	if j == nil || j.Meta.Channel != channel {
+		return fmt.Errorf("当前会话没有该画图任务")
+	}
+	if !isMaster && (actor == "" || actor != j.Meta.Actor.ID) {
+		return fmt.Errorf("只能停止自己提交的画图任务")
+	}
+	switch j.Status {
+	case "queued":
+		for i, q := range p.queue {
+			if q == j {
+				p.queue = slices.Delete(p.queue, i, i+1)
+				break
+			}
+		}
+		p.finishLocked(j, "cancelled")
+	case "running":
+		j.Status = "cancelling"
+		j.cancel()
+	case "cancelling", "cancelled":
+		return nil
+	default:
+		return fmt.Errorf("任务状态为 %s，已不能取消", j.Status)
+	}
+	return nil
+}
+
+func (p *JobPool) ActiveSummary(channel string, now time.Time) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var active []*jobEntry
+	for _, j := range p.jobs {
+		if j.Meta.Channel != channel {
 			continue
 		}
-		sec := int(now.Sub(j.StartedAt).Seconds())
-		if sec < 0 {
-			sec = 0
+		switch j.Status {
+		case "queued", "running", "cancelling", "delivering":
+			active = append(active, j)
 		}
-		desc := strings.TrimSpace(j.Meta.Note)
-		if desc == "" {
-			desc = j.Prompt
-		}
-		if rs := []rune(desc); len(rs) > 28 {
-			desc = string(rs[:28]) + "…"
-		}
-		lines = append(lines, fmt.Sprintf("%s「%s」(%ds)", j.ID, desc, sec))
 	}
-	if len(lines) == 0 {
+	slices.SortFunc(active, func(a, b *jobEntry) int { return a.CreatedAt.Compare(b.CreatedAt) })
+	if len(active) == 0 {
 		return ""
 	}
-	return "【后台画图中】" + strings.Join(lines, "；")
+	var lines []string
+	for _, j := range active[:min(4, len(active))] {
+		s := j.Meta.Note
+		if s == "" {
+			s = j.req.Prompt
+		}
+		if rs := []rune(s); len(rs) > 28 {
+			s = string(rs[:28]) + "…"
+		}
+		lines = append(lines, fmt.Sprintf("%s「%s」%s %ds", j.ID, s, j.Status, max(0, int(now.Sub(j.CreatedAt).Seconds()))))
+	}
+	if len(active) > 4 {
+		lines = append(lines, fmt.Sprintf("另有 %d 个任务", len(active)-4))
+	}
+	return "【后台画图】" + strings.Join(lines, "；")
 }
 
-func (p *JobPool) runJob(job *Job, req GenerateRequest) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
-
-	res, err := p.gen.Generate(ctx, req)
+func (p *JobPool) run(ctx context.Context, j *jobEntry) {
+	defer j.cancel()
+	res, err := p.gen.Generate(ctx, j.req)
 	p.mu.Lock()
-	job.FinishedAt = time.Now()
-	if err != nil {
-		job.Status = "failed"
-		job.Error = err.Error()
+	if ctx.Err() != nil {
+		p.finishLocked(j, "cancelled")
+		p.running--
+		p.dispatchLocked()
 		p.mu.Unlock()
-		p.logger.Error("[ART] job failed", "id", job.ID, "ch", job.Channel, "err", err)
-		p.emitFailure(job)
 		return
 	}
-	job.Status = "done"
-	job.FilePath = res.FilePath
+	j.Result = res
+	if err != nil {
+		j.Error = err.Error()
+	} else {
+		j.Status = "delivering"
+	}
+	view := snapshot(j)
 	p.mu.Unlock()
 
-	p.logger.Info("[ART] job done", "id", job.ID, "ch", job.Channel, "file", filepath.Base(res.FilePath), "size", res.Size, "bytes", res.Bytes)
-
-	autoSent := false
-	if p.sender != nil && !job.Meta.SkipAutoSend {
-		sendCtx, scancel := context.WithTimeout(context.Background(), 45*time.Second)
-		if serr := p.sender.Send(sendCtx, core.OutboundMessage{
-			Channel: job.Channel,
-			Images:  []string{res.FilePath},
-		}); serr != nil {
-			p.logger.Warn("[ART] auto-send image failed", "id", job.ID, "err", serr)
-		} else {
-			autoSent = true
+	var sent []bool
+	if err == nil {
+		sent = make([]bool, len(res.Images))
+		if p.sender != nil && !view.Meta.SkipAutoSend {
+			sendCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+			for i, img := range res.Images {
+				if sendCtx.Err() != nil {
+					break
+				}
+				if err := p.sender.Send(sendCtx, core.OutboundMessage{Channel: view.Meta.Channel, Images: []string{img.FilePath}}); err != nil {
+					p.logger.Warn("[ART] auto-send failed", "id", view.ID, "image", i+1, "err", err)
+				} else {
+					sent[i] = true
+				}
+			}
+			cancel()
 		}
-		scancel()
 	}
-
-	p.emitSuccess(job, res, autoSent)
+	p.mu.Lock()
+	status := "done"
+	if ctx.Err() != nil {
+		status = "cancelled"
+	} else if err != nil {
+		status = "failed"
+	}
+	j.Sent = sent
+	p.finishLocked(j, status)
+	view = snapshot(j)
+	p.running--
+	p.dispatchLocked()
+	p.mu.Unlock()
+	if status == "cancelled" || p.ctx.Err() != nil {
+		return
+	}
+	p.logger.Info("[ART] job finished", "id", view.ID, "status", status, "images", len(view.Result.Images), "error", view.Error)
+	if p.onEvent != nil {
+		p.onEvent(artEvent(view))
+	}
 }
 
-func (p *JobPool) emitSuccess(job *Job, res GenerateResult, autoSent bool) {
-	if p.onEvent == nil {
-		return
+func artEvent(j Job) core.Event {
+	ev := core.Event{ID: "art-result-" + j.ID, Source: "art", Channel: j.Meta.Channel,
+		Actor: core.Actor{ID: "system", Name: "画板助手", IsMaster: j.Meta.Actor.IsMaster}, Kind: "art_done",
+		AddressedToSelf: true, PreloadGroups: j.Meta.PreloadGroups, Timestamp: time.Now().UTC()}
+	if j.Status == "failed" {
+		ev.HistorySummary = fmt.Sprintf("[画图失败 %s]", j.ID)
+		ev.Content = fmt.Sprintf("【画图失败】任务 %s：%s\n请告诉对方，不要在未确认要求的情况下重试或降低参数。", j.ID, j.Error)
+		if slices.Contains(j.Meta.PreloadGroups, "poster") {
+			ev.Content += "\n海报可改用默认头图继续合成。"
+		}
+		return ev
 	}
 	var lines []string
-	lines = append(lines, fmt.Sprintf("【画图完成】后台那张图已经画完啦（任务 %s）。", job.ID))
-	lines = append(lines, fmt.Sprintf("- 文件: %s（画幅 %s，背景 %s）", res.FilePath, res.Size, job.Meta.Background))
-	if job.Meta.Note != "" {
-		lines = append(lines, "- 创作意图: "+job.Meta.Note)
+	lines = append(lines, fmt.Sprintf("【画图完成】任务 %s，实际出图 %d 张。", j.ID, len(j.Result.Images)))
+	if j.Meta.Note != "" {
+		lines = append(lines, "- 创作意图："+j.Meta.Note)
 	}
-	if len(job.Meta.UsedAssets) > 0 {
-		lines = append(lines, "- 参考资产: "+strings.Join(job.Meta.UsedAssets, "、"))
+	if len(j.Meta.UsedAssets) > 0 {
+		lines = append(lines, "- 参考角色："+strings.Join(j.Meta.UsedAssets, "、"))
 	}
-	if job.Meta.SkipAutoSend {
-		lines = append(lines, "- 按要求未单独发出原图，可直接把该文件路径传给后续排版工具（如 render_diary_poster 的 illustration_path）或 send_message(images=[...])。")
-	} else if autoSent {
-		lines = append(lines, "- 这张成品已经自动发到当前会话里了，**不要**再用 send_message(images=...) 重复发送。")
+	for i, img := range j.Result.Images {
+		delivery := "自动发送未确认；仅在确认未收到且需要时补发此图"
+		if j.Meta.SkipAutoSend {
+			delivery = "按要求未自动发送"
+		} else if j.Sent[i] {
+			delivery = "已送达，不要重复发送"
+		}
+		lines = append(lines, fmt.Sprintf("- 图 %d：%s（%s %s；%s）", i+1, img.FilePath, img.Size, img.Format, delivery))
+		ev.Media = append(ev.Media, core.MediaAttachment{Kind: "image", Path: img.FilePath, Name: filepath.Base(img.FilePath)})
+	}
+	for _, w := range j.Result.Warnings {
+		lines = append(lines, "- "+w)
+	}
+	if slices.Contains(j.Meta.PreloadGroups, "poster") {
+		lines = append(lines, "用该配图调用 render_diary_poster(illustration_path=...) 合成海报，不单发原图。")
 	} else {
-		lines = append(lines, "- 自动发送未成功，请用 send_message(images=[该文件路径], bubbles=[...]) 把它发出去。")
+		lines = append(lines, "附成品供自检；如对方要求精修，可用该图作参考。")
 	}
-	lines = append(lines, "下面附了成品预览图给你自检（看看构图/五官/文字）：自然点评一两句即可；若发现局部瑕疵需要精修，可直接用 art_draw(image_paths=[该文件路径], prompt=\"Keep everything else identical, only fix...\", input_fidelity=\"high\") 重绘。")
-
-	summary := fmt.Sprintf("[画图完成 %s：%s]", job.ID, filepath.Base(res.FilePath))
-	p.onEvent(core.Event{
-		ID:              "art-done-" + job.ID,
-		Source:          "art",
-		Channel:         job.Channel,
-		Actor:           core.Actor{ID: "system", Name: "画板助手", IsMaster: job.Meta.Actor.IsMaster},
-		Kind:            "art_done",
-		Content:         strings.Join(lines, "\n"),
-		HistorySummary:  summary,
-		Media:           []core.MediaAttachment{{Kind: "image", Path: res.FilePath, Name: filepath.Base(res.FilePath)}},
-		AddressedToSelf: true,
-		PreloadGroups:   job.Meta.PreloadGroups,
-		Timestamp:       time.Now().UTC(),
-	})
-}
-
-func (p *JobPool) emitFailure(job *Job) {
-	if p.onEvent == nil {
-		return
-	}
-	errMsg := job.Error
-	if rs := []rune(errMsg); len(rs) > 180 {
-		errMsg = string(rs[:180]) + "…"
-	}
-	content := fmt.Sprintf("【画图失败】任务 %s 生成失败：%s\n请用 Yuki 的语气自然告诉对方，必要时调整描述后重试。", job.ID, errMsg)
-	summary := fmt.Sprintf("[画图失败 %s：%s]", job.ID, errMsg)
-	p.onEvent(core.Event{
-		ID:              "art-fail-" + job.ID,
-		Source:          "art",
-		Channel:         job.Channel,
-		Actor:           core.Actor{ID: "system", Name: "画板助手", IsMaster: job.Meta.Actor.IsMaster},
-		Kind:            "art_done",
-		Content:         content,
-		HistorySummary:  summary,
-		AddressedToSelf: true,
-		Timestamp:       time.Now().UTC(),
-	})
+	ev.Content = strings.Join(lines, "\n")
+	ev.HistorySummary = fmt.Sprintf("[画图完成 %s：%d 张]", j.ID, len(j.Result.Images))
+	return ev
 }

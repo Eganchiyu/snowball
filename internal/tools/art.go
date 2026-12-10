@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"snowball/internal/art"
@@ -33,6 +35,7 @@ func RegisterArtTools(e *core.Engine, pool *art.JobPool) {
 	})
 
 	if pool != nil {
+		e.Tools.RegisterDeferred("art", summary, &artJobTool{pool: pool})
 		e.StatusProviders = append(e.StatusProviders, pool.ActiveSummary)
 	}
 }
@@ -45,12 +48,12 @@ type artDrawTool struct {
 
 func (*artDrawTool) ConcurrentSafe() bool { return false }
 
-func (*artDrawTool) Definition() llm.ToolDefinition {
+func (t *artDrawTool) Definition() llm.ToolDefinition {
 	return llm.ToolDefinition{
 		Type: "function",
 		Function: llm.FunctionDefinition{
 			Name:        "art_draw",
-			Description: "原生二次元画图/参考图改图（后台异步生成不阻塞聊天，画完自动发图并把成品预览回传给你自检）。支持在 assets 传角色名（如 yuki、master、临雀、月白 等，最多 4 张，多图自动绑定防串脸）与 image_paths 传群聊图片索引（如 [\"[img:001]\"]）、本地临时图或成品精修。",
+			Description: "原生二次元画图/参考图改图（后台异步生成不阻塞聊天，画完自动发图并把成品预览回传给你自检）。支持在 assets 传角色名（如 yuki、master）与 image_paths 传群聊图片索引（如 [\"[img:001]\"]）、本地临时图或成品精修。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -61,7 +64,7 @@ func (*artDrawTool) Definition() llm.ToolDefinition {
 					"assets": map[string]any{
 						"type":        "array",
 						"items":       map[string]any{"type": "string"},
-						"description": "可选：已登记的角色名/别名列表（如 [\"yuki\"]、[\"yuki\", \"master\"]，最多 4 张；多张时系统自动附参考图对应关系防串脸）。",
+						"description": "可选：已登记的角色名/别名列表（如 [\"yuki\"]、[\"yuki\", \"master\"]；多张时系统自动附参考图对应关系防串脸）。",
 					},
 					"image_paths": map[string]any{
 						"type":        "array",
@@ -69,9 +72,16 @@ func (*artDrawTool) Definition() llm.ToolDefinition {
 						"description": "可选：参考图列表，支持群聊/工具图片短索引（如 [\"[img:001]\"]）、本地临时图路径或上一步成品路径（也兼容传角色名）。",
 					},
 					"references": map[string]any{
-						"type":        "array",
-						"items":       map[string]any{"type": "string"},
-						"description": "可选：assets/image_paths 合并兼容字段。",
+						"type":     "array",
+						"maxItems": t.gen.ReferenceLimit(),
+						"items": map[string]any{"anyOf": []any{
+							map[string]any{"type": "string"},
+							map[string]any{"type": "object", "required": []string{"ref"}, "properties": map[string]any{
+								"ref":  map[string]any{"type": "string"},
+								"role": map[string]any{"type": "string", "description": "此图用途，如底图、替换角色、服装或构图参考。"},
+							}},
+						}},
+						"description": fmt.Sprintf("推荐：单独使用此字段，严格按列出顺序上传，最多 %d 张。可混用资产名、[img:XXX] 或图路径；指定用途示例 {\"ref\":\"[img:001]\",\"role\":\"底图\"}。若同时使用其他字段，则全局顺序为 assets、references、image_paths。", t.gen.ReferenceLimit()),
 					},
 					"aspect_ratio": map[string]any{
 						"type":        "string",
@@ -80,16 +90,16 @@ func (*artDrawTool) Definition() llm.ToolDefinition {
 					},
 					"size": map[string]any{
 						"type":        "string",
-						"description": "可选：显式尺寸（如 1024x1024、1024x1536、1536x1024）。",
+						"description": "可选：显式尺寸或 auto，优先于 aspect_ratio；不支持时不会换尺寸重试。",
 					},
 					"quality": map[string]any{
 						"type":        "string",
-						"enum":        []string{"high", "medium", "low"},
+						"enum":        []string{"high", "medium", "low", "auto"},
 						"description": "可选：画质档位，默认 high。",
 					},
 					"background": map[string]any{
 						"type":        "string",
-						"enum":        []string{"opaque", "transparent"},
+						"enum":        []string{"opaque", "transparent", "auto"},
 						"description": "可选：默认 opaque（实底/完整背景）；仅在用户明确要求透明背景/免抠贴纸时传 transparent。",
 					},
 					"input_fidelity": map[string]any{
@@ -97,13 +107,17 @@ func (*artDrawTool) Definition() llm.ToolDefinition {
 						"enum":        []string{"high", "low"},
 						"description": "可选：有参考图时默认 high（锁定五官发饰）；跨画风重绘如转 Q 版表情包可设 low。",
 					},
+					"output_format": map[string]any{"type": "string", "enum": []string{"png", "webp", "jpeg"}, "description": "可选：成图编码；透明背景不可用 JPEG。"},
+					"seed":          map[string]any{"type": "integer", "description": "可选：固定随机种子；仅端点支持时有效，不会自动丢弃。"},
+					"n":             map[string]any{"type": "integer", "minimum": 1, "maximum": 4, "description": "默认 1 张；只有用户明确要多张才提高。"},
+					"mask_path":     map[string]any{"type": "string", "description": "可选：PNG 蒙版路径或图片索引，须与第一张参考图尺寸一致；透明区域重画。"},
 					"note": map[string]any{
 						"type":        "string",
 						"description": "可选：一句简短中文创作意图备注（用于进度显示与完成后回忆）。",
 					},
 					"auto_send": map[string]any{
 						"type":        "boolean",
-						"description": "可选：默认 true（画完自动发到当前会话）。若画的是要嵌进日记海报的配图，请传 false，等画完回调后把路径传给 render_diary_poster 合成发整张海报。",
+						"description": "可选：默认 true（画完自动发到当前会话）。内部配图或只想自检时传 false；仍回传预览，不单发原图。",
 					},
 				},
 				"required": []string{"prompt"},
@@ -112,157 +126,210 @@ func (*artDrawTool) Definition() llm.ToolDefinition {
 	}
 }
 
+type artReferenceArg struct {
+	Ref  string `json:"ref"`
+	Role string `json:"role"`
+}
+
+func (r *artReferenceArg) UnmarshalJSON(raw []byte) error {
+	if len(raw) > 0 && raw[0] == '"' {
+		return json.Unmarshal(raw, &r.Ref)
+	}
+	type value artReferenceArg
+	return json.Unmarshal(raw, (*value)(r))
+}
+
 func (t *artDrawTool) Execute(ctx context.Context, tc *core.TurnContext, rawArgs json.RawMessage) core.ToolResult {
 	var args struct {
-		Prompt        string   `json:"prompt"`
-		Assets        []string `json:"assets"`
-		ImagePaths    []string `json:"image_paths"`
-		References    []string `json:"references"`
-		AspectRatio   string   `json:"aspect_ratio"`
-		Size          string   `json:"size"`
-		Quality       string   `json:"quality"`
-		Background    string   `json:"background"`
-		InputFidelity string   `json:"input_fidelity"`
-		Note          string   `json:"note"`
-		AutoSend      *bool    `json:"auto_send"`
+		Prompt        string            `json:"prompt"`
+		Assets        []string          `json:"assets"`
+		ImagePaths    []string          `json:"image_paths"`
+		References    []artReferenceArg `json:"references"`
+		AspectRatio   string            `json:"aspect_ratio"`
+		Size          string            `json:"size"`
+		Quality       string            `json:"quality"`
+		Background    string            `json:"background"`
+		InputFidelity string            `json:"input_fidelity"`
+		OutputFormat  string            `json:"output_format"`
+		MaskPath      string            `json:"mask_path"`
+		Seed          *int64            `json:"seed"`
+		Count         *int              `json:"n"`
+		Note          string            `json:"note"`
+		AutoSend      *bool             `json:"auto_send"`
 	}
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
-		return core.ToolResult{Output: "参数解析失败: " + err.Error(), IsError: true}
+		return artError("参数解析失败：" + err.Error())
 	}
-	prompt := strings.TrimSpace(args.Prompt)
-	if prompt == "" {
-		return core.ToolResult{Output: "缺少图像描述 prompt。", IsError: true}
+	if strings.TrimSpace(args.Prompt) == "" {
+		return artError("缺少图像描述 prompt。")
 	}
-
-	// Merge assets + references + image_paths in deterministic order with deduplication.
-	var combinedRaw []string
-	combinedRaw = append(combinedRaw, args.Assets...)
-	combinedRaw = append(combinedRaw, args.References...)
-	combinedRaw = append(combinedRaw, args.ImagePaths...)
-
-	var refPaths []string
-	refLabels := make(map[string]string)
+	if args.Count != nil && (*args.Count < 1 || *args.Count > 4) {
+		return artError("n 必须在 1–4 之间")
+	}
+	req := art.GenerateRequest{Prompt: args.Prompt, Size: args.Size, AspectRatio: args.AspectRatio, Quality: args.Quality,
+		Background: args.Background, InputFidelity: args.InputFidelity, OutputFormat: args.OutputFormat, Seed: args.Seed}
+	if args.Count != nil {
+		req.Count = *args.Count
+	}
+	var ordered []artReferenceArg
+	for _, a := range args.Assets {
+		ordered = append(ordered, artReferenceArg{Ref: a})
+	}
+	ordered = append(ordered, args.References...)
+	for _, a := range args.ImagePaths {
+		ordered = append(ordered, artReferenceArg{Ref: a})
+	}
+	seen := make(map[string]int)
 	var usedKeys []string
-	seenPath := make(map[string]bool)
-	for _, rawRef := range combinedRaw {
-		if strings.TrimSpace(rawRef) == "" {
-			continue
+	for i, ref := range ordered {
+		if strings.TrimSpace(ref.Ref) == "" {
+			return artError(fmt.Sprintf("第 %d 条参考图缺少引用", i+1))
 		}
-		if tc != nil && tc.Engine != nil && tc.Engine.Images != nil {
-			rawRef = tc.Engine.Images.ResolveOrKeep(rawRef)
-		}
-		p, asset, err := t.assets.ResolveReference(rawRef)
+		p, a, err := t.resolve(tc, ref.Ref)
 		if err != nil {
-			return core.ToolResult{
-				Output:  fmt.Sprintf("参考图解析失败: %v\n可用角色清单请调 art_asset(action=\"list\") 查看。", err),
-				IsError: true,
+			return artError(fmt.Sprintf("第 %d 条参考图解析失败：%v", i+1, err))
+		}
+		label := strings.Join(strings.Fields(ref.Role), " ")
+		if a != nil {
+			if label != "" {
+				label += " — "
+			}
+			label += a.Label()
+			if !slices.Contains(usedKeys, a.Key) {
+				usedKeys = append(usedKeys, a.Key)
+			}
+		} else if label == "" {
+			label = "临时参考图 " + strings.Join(strings.Fields(ref.Ref), " ")
+			// Do not reveal host directories in upstream prompt bindings.
+			if filepath.Base(ref.Ref) != ref.Ref {
+				label = "临时参考图 " + filepath.Base(ref.Ref)
 			}
 		}
-		if seenPath[p] {
-			continue
+		if _, duplicate := seen[p]; duplicate {
+			return artError(fmt.Sprintf("第 %d 条参考图与第 %d 条指向同一张图，保留一条并把用途写在 role 即可（不会暗中改编号）", i+1, seen[p]))
 		}
-		seenPath[p] = true
-		refPaths = append(refPaths, p)
-		if asset != nil {
-			refLabels[p] = asset.Label()
-			usedKeys = append(usedKeys, asset.Key)
+		seen[p] = i + 1
+		req.References = append(req.References, art.Reference{Path: p, Label: label})
+	}
+	if strings.TrimSpace(args.MaskPath) != "" {
+		mask, _, err := t.resolve(tc, args.MaskPath)
+		if err != nil {
+			return artError("蒙版解析失败：" + err.Error())
 		}
+		req.MaskPath = mask
 	}
-	if len(refPaths) > 4 {
-		return core.ToolResult{Output: fmt.Sprintf("参考图最多支持 4 张，当前传入 %d 张。", len(refPaths)), IsError: true}
+	targetSize, err := t.gen.Check(req)
+	if err != nil {
+		return artError(err.Error())
 	}
-
-	bgMode := "opaque"
-	if strings.EqualFold(strings.TrimSpace(args.Background), "transparent") {
-		bgMode = "transparent"
-	}
-	qualMode := strings.ToLower(strings.TrimSpace(args.Quality))
-	if qualMode != "low" && qualMode != "medium" && qualMode != "high" {
-		qualMode = "high"
-	}
-	fidMode := strings.ToLower(strings.TrimSpace(args.InputFidelity))
-	if fidMode != "low" && fidMode != "high" {
-		fidMode = "high"
-	}
-	outFmt := ""
-	if bgMode == "transparent" {
-		outFmt = "png"
-	}
-
-	legend := art.BuildReferenceLegend(refPaths, refLabels)
-	genPrompt := prompt
-	if legend != "" {
-		genPrompt = legend + "\n\n" + prompt
-	}
-	targetSize := art.ResolveImageSize(args.Size, args.AspectRatio)
-
-	req := art.GenerateRequest{
-		Prompt:         genPrompt,
-		ReferencePaths: refPaths,
-		Size:           targetSize,
-		AspectRatio:    args.AspectRatio,
-		Quality:        qualMode,
-		Background:     bgMode,
-		InputFidelity:  fidMode,
-		OutputFormat:   outFmt,
-	}
-
-	// Async path (daemon / QQ): submit and return immediately so group chat never stalls.
 	if t.pool != nil {
-		skipAutoSend := args.AutoSend != nil && !*args.AutoSend
+		skip := args.AutoSend != nil && !*args.AutoSend
 		var preload []string
-		if skipAutoSend {
+		if skip && tc.LoadedGroups["poster"] {
 			preload = []string{"poster"}
 		}
-		job := t.pool.Submit(req, art.JobMeta{
-			Channel:       tc.Channel,
-			Actor:         core.Actor{ID: tc.ActorID, Name: tc.ActorName, IsMaster: tc.IsMaster},
-			UsedAssets:    usedKeys,
-			Note:          strings.TrimSpace(args.Note),
-			AspectRatio:   args.AspectRatio,
-			Background:    bgMode,
-			Quality:       qualMode,
-			Prompt:        prompt,
-			SkipAutoSend:  skipAutoSend,
-			PreloadGroups: preload,
+		job, err := t.pool.Submit(req, art.JobMeta{
+			Channel: tc.Channel, Actor: core.Actor{ID: tc.ActorID, Name: tc.ActorName, IsMaster: tc.IsMaster}, UsedAssets: usedKeys,
+			Note: strings.TrimSpace(args.Note), SkipAutoSend: skip, PreloadGroups: preload,
 		})
-		refInfo := ""
-		if len(usedKeys) > 0 {
-			refInfo = fmt.Sprintf("，参考资产：%s", strings.Join(usedKeys, "、"))
+		if err != nil {
+			return artError(err.Error())
 		}
-		tc.ToolFoldNotes = append(tc.ToolFoldNotes, fmt.Sprintf("[已提交后台画图 %s%s]", job.ID, refInfo))
-		if skipAutoSend {
-			return core.ToolResult{
-				Output: fmt.Sprintf(
-					"已提交后台配图生成（任务 %s，不单独发出原图）：画幅 %s，背景 %s%s。\n"+
-						"画好后会回调唤醒你并附文件路径，届时直接把文件路径传给 render_diary_poster(illustration_path=...) 合成整张海报发送即可；现在直接输出 [SILENT] 安静等待画图完成即可。",
-					job.ID, targetSize, bgMode, refInfo,
-				),
-			}
+		tc.ToolFoldNotes = append(tc.ToolFoldNotes, fmt.Sprintf("[已提交后台画图 %s]", job.ID))
+		delivery := "画完自动发送并回传预览，不用轮询或重复发图。"
+		if skip {
+			delivery = "画完回传文件和预览，不自动发送；本轮无需等待。"
 		}
-		return core.ToolResult{
-			Output: fmt.Sprintf(
-				"已提交后台生成（任务 %s）：画幅 %s，背景 %s%s。\n"+
-					"不用干等——画好后会自动发到当前会话，并在下一轮把成品预览图交给你自检；现在先自然回一句（如“画板开工啦，等我一下下～”），无需自己重复发图。",
-				job.ID, targetSize, bgMode, refInfo,
-			),
+		if len(preload) > 0 {
+			delivery += "配图完成后使用 render_diary_poster 合成，不单发原图。"
 		}
+		return core.ToolResult{Output: fmt.Sprintf("已提交画图任务 %s（%s；请求画幅 %s）。%s", job.ID, job.Status, targetSize, delivery)}
 	}
-
-	// Synchronous fallback (CLI chat without background runtime).
 	res, err := t.gen.Generate(ctx, req)
 	if err != nil {
-		return core.ToolResult{Output: "生图失败: " + err.Error(), IsError: true}
+		return artError("生图失败：" + err.Error())
 	}
-	refNote := ""
-	if len(usedKeys) > 0 {
-		refNote = fmt.Sprintf("（参考人设：%s）", strings.Join(usedKeys, "、"))
+	out := describeArtResult(res)
+	tc.ToolFoldNotes = append(tc.ToolFoldNotes, fmt.Sprintf("[画图完成 %d 张]", len(res.Images)))
+	paths := make([]string, 0, len(res.Images))
+	for _, img := range res.Images {
+		paths = append(paths, img.FilePath)
 	}
-	tc.ToolFoldNotes = append(tc.ToolFoldNotes, fmt.Sprintf("[画了一张图%s：%s]", refNote, res.FilePath))
-	return core.ToolResult{
-		Output: fmt.Sprintf("画好啦！已保存至：%s（尺寸 %s，%d 字节）%s。\n请先看一眼成品，满意后调用 send_message(images=[%q], bubbles=[...]) 发送。",
-			res.FilePath, res.Size, res.Bytes, refNote, res.FilePath),
-		ImagePaths: []string{res.FilePath},
+	return core.ToolResult{Output: out, ImagePaths: paths}
+}
+
+func (t *artDrawTool) resolve(tc *core.TurnContext, raw string) (string, *art.Asset, error) {
+	if tc != nil && tc.Engine != nil {
+		raw = tc.Engine.Images.ResolveOrKeep(raw)
+	}
+	p, a, err := t.assets.ResolveReference(raw)
+	if err != nil {
+		return "", nil, err
+	}
+	p, err = filepath.Abs(p)
+	if err != nil {
+		return "", nil, err
+	}
+	p, err = filepath.EvalSymlinks(p)
+	return p, a, err
+}
+
+func artError(s string) core.ToolResult { return core.ToolResult{Output: s, IsError: true} }
+
+func describeArtResult(res art.GenerateResult) string {
+	var lines []string
+	for i, img := range res.Images {
+		lines = append(lines, fmt.Sprintf("图 %d：%s（%s %s，%d 字节）", i+1, img.FilePath, img.Size, img.Format, img.Bytes))
+	}
+	return strings.Join(append(lines, res.Warnings...), "\n")
+}
+
+type artJobTool struct{ pool *art.JobPool }
+
+func (*artJobTool) ConcurrentSafe() bool { return false }
+func (*artJobTool) Definition() llm.ToolDefinition {
+	return llm.ToolDefinition{Type: "function", Function: llm.FunctionDefinition{Name: "art_job",
+		Description: "按任务号查看本会话画图状态，或取消自己提交、尚未发送的任务。完成自动回调，不要轮询；取消本地等待不保证上游撤销或免扣费。",
+		Parameters: map[string]any{"type": "object", "required": []string{"action", "job_id"}, "properties": map[string]any{
+			"action": map[string]any{"type": "string", "enum": []string{"status", "cancel"}},
+			"job_id": map[string]any{"type": "string"},
+		}},
+	}}
+}
+func (t *artJobTool) Execute(_ context.Context, tc *core.TurnContext, raw json.RawMessage) core.ToolResult {
+	var args struct {
+		Action string `json:"action"`
+		ID     string `json:"job_id"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return artError(err.Error())
+	}
+	switch args.Action {
+	case "status":
+		j, ok := t.pool.Get(tc.Channel, args.ID)
+		if !ok {
+			return artError("当前会话没有该画图任务，或记录已过期")
+		}
+		msg := "任务 " + j.ID + "：" + j.Status
+		if j.Error != "" {
+			msg += "；" + j.Error
+		}
+		if j.Status == "done" {
+			msg += "\n" + describeArtResult(j.Result)
+			for i, sent := range j.Sent {
+				if sent {
+					msg += fmt.Sprintf("\n图 %d 已自动发送。", i+1)
+				}
+			}
+		}
+		return core.ToolResult{Output: msg}
+	case "cancel":
+		if err := t.pool.Cancel(tc.Channel, tc.ActorID, args.ID, tc.IsMaster); err != nil {
+			return artError(err.Error())
+		}
+		return core.ToolResult{Output: "已停止本地任务，不会发图；上游若已开始处理，未必能撤销或免扣费。"}
+	default:
+		return artError("action 必须为 status 或 cancel")
 	}
 }
 
