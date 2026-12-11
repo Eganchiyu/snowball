@@ -706,7 +706,7 @@ func (*maidDispatchTool) Definition() llm.ToolDefinition {
 		Type: "function",
 		Function: llm.FunctionDefinition{
 			Name:        "maid_dispatch",
-			Description: "把耗时或需要操作电脑的后台任务交给 Mio 并行异步执行（持久终端、改代码、跑脚本、多源调研、处理文件、操作浏览器等，不阻塞聊天；系统会自动同步近期对话与图片，不必手抄前情）。",
+			Description: "把耗时或需要操作电脑的任务交给小女仆 Mio 并行异步执行（持久终端、改代码、跑脚本、多源调研、处理文件、操作浏览器等，不阻塞聊天；系统会自动同步近期对话与图片，不必手抄前情）。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -813,7 +813,7 @@ func (*maidControlTool) Definition() llm.ToolDefinition {
 		Type: "function",
 		Function: llm.FunctionDefinition{
 			Name:        "maid_control",
-			Description: "管理 Mio 的后台任务：peek 查看实时进度与步数、detail 读取已完成任务的完整报告、stop 强制叫停并终止终端进程组（叫停后不汇报）。",
+			Description: "管理小女仆 Mio 的后台任务：peek 查看实时进度与步数、detail 读取已完成任务的完整报告、stop 强制叫停并终止终端进程组（叫停后不汇报）。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{

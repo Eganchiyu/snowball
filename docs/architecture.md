@@ -129,13 +129,13 @@ seed/
   - **参数与回调**：默认单图，显式 `n` 最多 4；常用画幅（含 16:9/9:16）、显式像素尺寸、质量、保真度、背景、格式与种子按端点支持传递。只在上游明确拒绝默认参数时兼容回退，显式要求不剥离；以成图头实际读出的尺寸/编码核对交付。种子、画质和保真度仅能确认已提交，不能验证后端是否真的使用。生成、兼容重试及取图共享 `art.timeout_seconds`，不因超时/网络失败自动再次生图。
   - **异步任务**：默认 2 个并行、16 个等待，同群不阻塞聊天；状态可查，排队或生成中可取消本地任务（不保证撤销上游或费用）。完成后分别记录每张发送结果、回调预览，并支持 `auto_send=false` 留作海报。任务记录仅保留在进程内，成品独立落盘。
 - **浏览器自动化（`sidecars/browser_mcp/server.py`）**：轻量 stdio MCP Sidecar 零拷贝封装 Yuki v2 成熟 CDP 引擎（复用宿主机 Chrome 9222 登录态 + `127.0.0.1:8779` `/chrome/start`/`/chrome/stop` 按需自动启停 + 180s 闲置自动回收，绝不误杀机主 Chrome），暴露 `open`/`action`/`close`（支持声明式 `steps` 操作链、Top 24 + 原生无障碍树双 HUD、720p/高清 SoM 标注截图），默认懒加载为延迟组 `browser`。
-- **深度融合女仆长 Mio（`internal/maid/`）**：纯 Go 零 CGO 分立任务执行器，彻底取代外挂 CLI 范式：
-  - **独立人格与反差协同**：独立档案 `seed/maid/PERSONA.md`（可爱无口萝莉女仆长 Mio，比 Yuki 更成熟稳重、遇坑或荒谬需求会淡淡点破或挂起劝阻）；严守唯一体性，绝不持有 `send_message` / `memory_write`。
-  - **自动语境装填（`context_brief.go`）**：派单瞬间自动汇总当前频道近 18 条真实对话、关联本地原图与 `[img:XXX]`、群/主人档案、`ongoing.md`、Top-3 双池日记及命中的项目记忆，让 Mio 秒懂 Yuki 一句话吩咐。
-  - **全权电脑操作工具箱（`pty_linux.go` / `shell.go` / `fs_tools.go`）**：纯 Go Linux PTY 持久 `bash`（保留 `cwd`/`export`/`conda`，`source` 临时脚本免疫转义）+ 多会话交互 `terminal`（`open`/`send`/`read`/`signal`/`list`/`close`）+ `read_file`/`write_file`/`edit_file`/`glob_files`/`grep_search`，并复用主引擎 `browser` / `biandan` / `web_*` / `read_document` / `art_*` / `qq_action` 工具。
+- **深度融合小女仆 Mio（`internal/maid/`）**：纯 Go 零 CGO 分立任务执行器，彻底取代外挂 CLI 范式：
+  - **独立人格与协同**：独立档案 `seed/maid/PERSONA.md`（无口萝莉小女仆 Mio，比 Yuki 更冷静稳重、不盲从，文案清爽中性）；严守唯一体性，当前不持有 `send_message` / `memory_write`。
+  - **自动语境装填（`context_brief.go`）**：派单瞬间自动汇总当前频道近 18 条真实对话、本轮或显式引用的 `[img:XXX]` 原图、群/主人档案、`ongoing.md`、Top-3 双池日记及命中的项目记忆，让 Mio 准确理解 Yuki 一句话吩咐。
+  - **全权电脑操作工具箱（`pty_linux.go` / `shell.go` / `fs_tools.go`）**：纯 Go Linux PTY 持久 `bash`（保留 `cwd`/`export`/`conda`，`source` 临时脚本免疫转义，自动清理失效 CA 证书环境变量）+ 多会话交互 `terminal`（`open`/`send`/`read`/`signal`/`list`/`close`）+ `read_file`/`write_file`/`edit_file`/`glob_files`/`grep_search`，并复用主引擎 `browser` / `biandan` / `web_*` / `read_document` / `art_*` / `qq_action` 工具。
   - **双层记忆（`memory.go`）**：只读引用机主全局 `USER.md`，Mio 全局经验增量写入 `seed/maid/GLOBAL.md`（写前自动落 `.snapshots/` 备份）；项目记忆自动识别 `<repo>/.dsh/MEMORY.md` 或 `seed/maid/projects/<slug>.md`。
   - **四层防烧钱输入保护与 KV Cache 友好循环（`guard.go`）**：① Base64/data-URI/超长编码块强制折叠；② `read_file` 图片嗅探走安全缩放通道、二进制直接拦截；③ 单次工具输出超 10K runes 自动 Spill 落盘至 `workspace/maid/<uid>/spills/`；④ 全静态 System Prompt + 固定前排工具序 + 严格 Append-Only 历史，仅触及 `soft_context_runes`（64K）才一次性 Epoch 剪枝、触及 `hard_context_runes`（100K）绝对熔断；默认走 `provider_name: "deepseek"`（可独立配置 `maid.providers`）。
-  - **活体工单与托盘交付（`store.go` / `manager.go`）**：持久化于 `state.db::maid_jobs`，支持 `ask_yuki` 挂起敲门请示、`maid_reply` 唤醒续跑与半路加塞 Steer、`maid_control(peek/detail/stop)`（进程组 `SIGKILL` 静默停止）与结构化托盘交付（自动登记成品图 `[img:XXX]` + `report.md` 详单抽屉）。
+  - **活体工单与结果汇报（`store.go` / `manager.go`）**：持久化于 `state.db::maid_jobs`，支持 `ask_yuki` 暂停确认、`maid_reply` 唤醒续跑与运行中半路补充、`maid_control(peek/detail/stop)`（进程组 `SIGKILL` 静默停止）与结构化汇报（自动登记产出图 `[img:XXX]` + `report.md` 完整报告）。
 - **标准 MCP 客户端（`internal/mcp/client.go`）**：支持 stdio 与 Streamable HTTP JSON-RPC 2.0，默认以 `DeferredToolGroup` 懒加载注册，支持文本与 base64 图片多模态回传。
 
 ---
@@ -150,7 +150,7 @@ seed/
 | [internal/memory/](file:///home/asumi/snowball/internal/memory/store.go) | `Seed` Markdown 读写与快照守卫、`state.db`、内存向量双池检索、表情包选图、Wake/KV/Epoch 存储 |
 | [internal/jargon/](file:///home/asumi/snowball/internal/jargon/store.go) | 群黑话零 LLM 机械匹配（`store.go`）与 Epoch 异步挖掘（`miner.go`） |
 | [internal/core/](file:///home/asumi/snowball/internal/core/engine.go) | `Event`、`ToolRegistry`、Prefix-Safe 上下文、微切片日记与凌晨整理、`RhythmGuard`、`MidTurn`、`Runtime`、`MaidService` 契约 |
-| [internal/maid/](file:///home/asumi/snowball/internal/maid/manager.go) | 深度融合女仆长 Mio：纯 Go 持久 PTY 终端、精准文件代码工具、双层记忆、自动语境装填、Base64/预算输入保护、活体请示/加塞与托盘交付 |
+| [internal/maid/](file:///home/asumi/snowball/internal/maid/manager.go) | 深度融合小女仆 Mio：纯 Go 持久 PTY 终端、精准文件代码工具、双层记忆、自动语境装填、Base64/预算输入保护、暂停确认/中途补充与结构化汇报 |
 | [internal/tools/builtin.go](file:///home/asumi/snowball/internal/tools/builtin.go) | 核心内置工具：`send_message`、`send_master_private`、`search_diary`、`memory_*`、`schedule_wake`/`cancel_wake`、`qq_poke`、`qq_action`、`web_search`/`web_fetch`/`read_document`、`maid_dispatch`/`maid_reply`/`maid_control`、`load_tools`、`vision::capture_frame` |
 | [internal/tools/web.go](file:///home/asumi/snowball/internal/tools/web.go) | 实时联网搜索（Tavily / SearXNG / DDG 降级与并发批量查）与网页/GitHub 快速抓取 |
 | [internal/tools/document.go](file:///home/asumi/snowball/internal/tools/document.go) | 本地/群文件直读（Poppler PDF + 纯 Go DOCX/XLSX/PPTX/HTML/文本分页） |

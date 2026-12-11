@@ -340,7 +340,7 @@ func (m *Manager) ActiveSummary(channel string, now time.Time) string {
 	sort.Slice(active, func(i, j int) bool { return active[i].Seq < active[j].Seq })
 
 	var b strings.Builder
-	b.WriteString(fmt.Sprintf("【%s 后台任务进行中（完成后会自动汇报；待确认用 maid_reply，叫停用 maid_control）】", m.maidName()))
+	b.WriteString(fmt.Sprintf("【小女仆 %s 任务进行中（完成后会自动汇报；待确认用 maid_reply，叫停用 maid_control）】", m.maidName()))
 	for i, rec := range active {
 		if i >= 4 {
 			b.WriteString(fmt.Sprintf("\n- …另有 %d 个任务", len(active)-4))
