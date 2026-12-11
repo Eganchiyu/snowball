@@ -68,6 +68,10 @@
   - 在 `context.go`（Layer 2 入站图片渲染 `[图片 [img:001]]` + `# 运行约定` 提示）与 `engine.go`（Layer 1 落盘保留 `[img:XXX]`、工具回传图自动标号）贯通索引透传。
   - 在 `art_draw`、`art_asset`、`send_message`、`send_master_private` 适配 `[img:XXX]` 解析（无 `master_only` 群聊拦截），`go vet`/`go test`/编译通过并重启 `snowball.service` 生效。
 
+- 2026-12-11 00:13：重启用户级 `snowball.service`，健康检查通过；NapCat `127.0.0.1:3001` 拒绝连接，Snowball 正在重连。
+
+- 2026-12-11 00:15：启动 NapCat（QQ 3580583831），OneBot WS 端口 3001 已监听，Snowball 已恢复连接。
+
 - 2026-12-11：对照 Yuki 迁入 DashScope 生图；Snowball 画图实现参考图顺序绑定和 Magpie 8 图、蒙版、显式参数保护及有界后台任务。定向测试通过，已编译 `bin/snowball-art`；未调用付费生图接口，也未重启服务。
 
 - 2026-12-11：比对 Snowball 与 `../Yuki` 的发言节律及现有日志。精力与基础评分参数一致，主要差异是会话续聊窗口、主动插话限频、点名防抖与跨会话排队，以及模型可二次选择静默。原版还自带冷场破冰和等待回音。仅诊断，未改业务代码或运行配置。
@@ -76,8 +80,26 @@
 
 - 2026-12-11：定位两次带 `[SILENT]` 的误发：日志为 `fallback_text`，未调用 `send_message`。纯文本兜底只识别整段静默标记，正文拼接标记仍会直接发送。仅诊断，未改发送逻辑。
 
+- 2026-12-11：用合成参考卡各向 Magpie `images/edits` 提交一次 8 图与 9 图请求，均被 Cloudflare HTTP 403（1010）拦截，未返回成图，无法据此判断 API 参考图上限。
+
 - 2026-12-11：移除聊天引擎的纯文本自动发送。点名时未显式发送可催促一次，仍未调用 `send_message` 则保持静默；回归验证纯文本、尾随 `[SILENT]` 与显式发送均通过。基于线上相邻版本 `2d905cd` 隔离编译本次补丁，重启 `snowball.service`，健康检查通过，NapCat 已重连；未一并部署绘图和 QQ 入站改动。
+
+- 2026-12-11：同一 Magpie 公开 `/openapi.json` 无凭证对照：Python urllib 返回 403/1010，Go net/http 与 curl 均返回 HTTP 200（HTTP/2）；Snowball 日志确认 00:37:06 双资产任务出图成功。此前拒绝发生在测试客户端访问层，不能用于判断参考图上限。
+
+- 2026-12-11：Go net/http 以真实 Magpie `/v1/images/edits` 重复 `image` 字段实测，8 图（54.606s）和 9 图（33.801s）均 HTTP 200，成图中按序还原所有卡片（9 图含棕色 9/CRESCENT），证明 API 至少支持 9 张；请求 1024x1024 实返 1254x1254。未测试更高张数，未改配置。
 
 - 2026-12-11：Magpie 参考图上限实测：16 张 HTTP 200（39.0s），成图还原首/中/尾校验码，含第 16 张 NTWP；32 张 HTTP 400，明确提示 `at most 16 image inputs are supported`。Snowball 对该端点默认从 8 对齐到 16；定向测试和编译通过，未重启服务。
 
+- 2026-12-11：已将 Magpie 16 参考图版本部署到 `bin/snowball` 并重启用户级 `snowball.service`，服务运行和 `/health` 检查正常。
+
+- 2026-12-11 01:54：排查 Yuki 不回复：NapCat 与 Snowball 连接正常；rua/gemini-3.8-flash 连续两次约 89s/117s 返回空 SSE（tok=0、无文本、无工具），现有 addressed 催促后仍为空，因此没有调用 send_message。
+
 - 2026-12-11：排查 12-10 晚安海报漏发：NapCat 23:02 断线且 3001 拒绝连接，23:30 定时任务已生成两群海报但发送失败，次日 00:15 恢复连接。已用 Yuki 的 QQ 账号向原两群补发原图，OneBot 均返回成功（消息 ID：1772050876、662789533）；未改定时配置。
+
+## 2026-12-11
+- **深度融合女仆长 Mio 分立任务执行器落地并上线**：
+  - 彻底打破外挂 CLI/一次性 Subagent 范式，在 `internal/maid/` 实现纯 Go 零 CGO 原生分立任务执行器（`core.MaidService` 解耦契约），包含独立无口萝莉女仆长人设 `seed/maid/PERSONA.md`、双层记忆（只读引用 `/home/asumi/.dsh/memory/USER.md` + 增量写入 `seed/maid/GLOBAL.md` + `<repo>/.dsh/MEMORY.md` / `seed/maid/projects/<slug>.md` 快照守卫）、SQLite `maid_jobs` 活体工单持久化与自动语境切片装填器（频道近 18 条对话 + 关联原图 `[img:XXX]` + 档案 + Top-3 日记）。
+  - 借鉴 DSH 反推实现全权电脑操作工具箱：纯 Go Linux PTY 持久 `bash`（跨调用保留 `cwd`/环境变量/conda、`source` 临时脚本免转义）、多会话交互 `terminal`（`open`/`send`/`read`/`signal`/`list`/`close`）、`read_file`/`write_file`/`edit_file`/`glob_files`/`grep_search`，并无缝复用主引擎 `browser`/`biandan`/`web`/`document`/`art`/`qq_action` 工具。
+  - 实现四层防烧钱输入保护与 DeepSeek KV Cache 友好循环：Base64/data-URI/超长编码块自动折叠、`read_file` 图片安全视觉缩放与二进制硬拦截（同步加固 `internal/llm/image.go` 拒绝超大不可解码原始图）、单次输出超 10K runes 自动 Spill 落盘、全静态 System Prompt + 固定前排工具序 + Append-Only 历史 + 64K 软剪枝 / 100K 硬熔断。
+  - 主脑 Yuki 升级为 3 工具（`maid_dispatch`/`maid_reply`/`maid_control`），支持 `ask_yuki` 挂起请示/淡淡劝阻、运行中半路加塞 Steer、结构化托盘交付（自动登记 `[img:XXX]` + `report.md` 抽屉）与进程组 `SIGKILL` 静默叫停。
+  - 验证与上线：`go vet ./...` 0 警告，`internal/maid` / `internal/core` / `internal/memory` / `internal/llm` 定向单测全部通过（0.8s），`CGO_ENABLED=0` 静态单文件 `bin/snowball`（15 MB）编译并在 `config.yaml` 启用 Mio（`provider_name: deepseek`、`deepseek-chat`），平滑重启上线，日志确认 `[MAID] initialized name=Mio provider=deepseek(deepseek-chat)` 与 `/health` 正常。

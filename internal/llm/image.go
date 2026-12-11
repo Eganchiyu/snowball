@@ -14,21 +14,29 @@ import (
 )
 
 const (
-	defaultVisionMaxDim  = 1280
-	defaultVisionQuality = 82
-	maxInlineImageBytes  = 15 * 1024 * 1024
+	defaultVisionMaxDim     = 1280
+	defaultVisionQuality    = 82
+	maxInlineImageBytes     = 15 * 1024 * 1024
+	maxRawFallbackImageBytes = 512 * 1024
+	maxInlineDataURIChars   = 900 * 1024
 )
 
 // InlineImageURL converts a local image file path into a compact data: URI so
 // OpenAI-compatible vision providers (DeepSeek / Gemini / OpenAI) never receive
 // unreachable local paths or oversized raw PNGs. Already-encoded data: URIs and
-// remote http(s) URLs are returned unchanged.
+// remote http(s) URLs are returned unchanged (oversized raw data URIs are rejected).
 func InlineImageURL(src string, maxDim int) string {
 	src = strings.TrimSpace(src)
 	if src == "" {
 		return ""
 	}
-	if strings.HasPrefix(src, "data:") || strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://") {
+	if strings.HasPrefix(src, "data:") {
+		if len(src) > maxInlineDataURIChars {
+			return ""
+		}
+		return src
+	}
+	if strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://") {
 		return src
 	}
 	if maxDim <= 0 {
@@ -37,27 +45,34 @@ func InlineImageURL(src string, maxDim int) string {
 
 	info, err := os.Stat(src)
 	if err != nil || info.IsDir() || info.Size() <= 0 || info.Size() > maxInlineImageBytes {
-		return src
+		return ""
 	}
 	raw, err := os.ReadFile(src)
 	if err != nil || len(raw) == 0 {
-		return src
+		return ""
 	}
 
 	mime := http.DetectContentType(raw)
 	if !strings.HasPrefix(mime, "image/") {
-		return src
+		return ""
 	}
 
 	img, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
-		// Formats not decoded by stdlib (e.g. WebP) still travel safely as raw data URI.
+		// Formats not decoded by stdlib (e.g. WebP) only travel inline when compact;
+		// never dump multi-megabyte raw base64 blobs into an LLM payload.
+		if len(raw) > maxRawFallbackImageBytes {
+			return ""
+		}
 		return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(raw)
 	}
 
 	bounds := img.Bounds()
 	w, h := bounds.Dx(), bounds.Dy()
 	if w <= 0 || h <= 0 {
+		if len(raw) > maxRawFallbackImageBytes {
+			return ""
+		}
 		return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(raw)
 	}
 

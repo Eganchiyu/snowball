@@ -20,19 +20,20 @@ type ToolResult struct {
 
 // TurnContext carries per-turn metadata and side-effect collectors.
 type TurnContext struct {
-	Engine          *Engine
-	Channel         string
-	ActorName       string
-	ActorID         string
-	IsMaster        bool
-	LoadedGroups    map[string]bool
-	SentBubbles     []string
-	SentMemes       []string
-	SentImages      []string
-	SentFiles       []string
-	SentCount       int
-	AllowOutbound   bool
-	ToolFoldNotes   []string // compact 1-line tool summaries (never raw dumps)
+	Engine        *Engine
+	Channel       string
+	ActorName     string
+	ActorID       string
+	IsMaster      bool
+	LoadedGroups  map[string]bool
+	SentBubbles   []string
+	SentMemes     []string
+	SentImages    []string
+	SentFiles     []string
+	SentCount     int
+	AllowOutbound bool
+	ToolFoldNotes []string // compact 1-line tool summaries (never raw dumps)
+	RecentImages  []string // local image paths received in the current turn batch
 }
 
 // Tool is a callable capability exposed to the LLM.

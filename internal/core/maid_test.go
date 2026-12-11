@@ -13,94 +13,78 @@ import (
 	"snowball/internal/tools"
 )
 
-type blockingLLM struct {
-	started chan struct{}
-	release chan struct{}
+type stubMaidService struct {
+	dispatched []core.MaidRequest
+	replied    []string
+	stopped    int
+	summary    string
 }
 
-func (b *blockingLLM) Chat(ctx context.Context, req llm.ChatRequest) (llm.ChatResponse, error) {
-	// Verify subagent never receives send_message or delegate_to_maid.
-	for _, td := range req.Tools {
-		if td.Function.Name == "send_message" || td.Function.Name == "delegate_to_maid" {
-			panic("forbidden tool exposed to maid subagent: " + td.Function.Name)
-		}
-	}
-	if b.started != nil {
-		select {
-		case b.started <- struct{}{}:
-		default:
-		}
-	}
-	if b.release != nil {
-		select {
-		case <-ctx.Done():
-			return llm.ChatResponse{}, ctx.Err()
-		case <-b.release:
-		}
-	}
-	return llm.ChatResponse{Content: "已完成调研，结论是 Snowball 很快。"}, nil
+func (s *stubMaidService) Dispatch(req core.MaidRequest) (*core.MaidTaskView, error) {
+	s.dispatched = append(s.dispatched, req)
+	return &core.MaidTaskView{Seq: len(s.dispatched), Channel: req.Channel, Goal: req.Goal, Status: "queued"}, nil
 }
+func (s *stubMaidService) Reply(channel string, taskSeq int, keyword, message string) (*core.MaidTaskView, error) {
+	s.replied = append(s.replied, message)
+	return &core.MaidTaskView{Seq: 1, Channel: channel, Status: "waiting_input"}, nil
+}
+func (s *stubMaidService) Peek(string, int, string) (string, error)   { return "Mio #1 [running]", nil }
+func (s *stubMaidService) Detail(string, int, string) (string, error) { return "detail report", nil }
+func (s *stubMaidService) Stop(string, int, string) []string {
+	s.stopped++
+	return []string{"#1「任务」"}
+}
+func (s *stubMaidService) ActiveSummary(string, time.Time) string { return s.summary }
+func (s *stubMaidService) ActiveCount() int                       { return 1 }
+func (s *stubMaidService) Close() error                           { return nil }
 
-func TestMaidPoolNumberingCompletionAndSilentCancel(t *testing.T) {
+func TestMaidToolsContractAndLayer2Summary(t *testing.T) {
 	dir := t.TempDir()
 	seed, _ := memory.OpenSeed(dir)
 	st, _ := memory.OpenStore(dir, memory.NoopEmbedder{})
 	defer st.Close()
 
-	events := make(chan core.Event, 4)
-	fastLLM := &blockingLLM{}
-	eng := core.NewEngine(config.Default(), seed, st, nil, fastLLM, &recordedSender{})
+	stub := &stubMaidService{summary: "【女仆长 Mio 执勤中】\n- #1「测试」[等你拍板]"}
+	eng := core.NewEngine(config.Default(), seed, st, nil, &scriptedLLM{}, &recordedSender{})
+	eng.Maid = stub
 	tools.RegisterBuiltin(eng)
-	pool := core.NewMaidPool(eng, func(ev core.Event) { events <- ev })
-	eng.Maid = pool
 
-	// 1. Subagent task completes asynchronously and reports job_done with #1 numbering.
-	t1, err := pool.Dispatch(core.MaidRequest{
-		Channel: "qq:group:1057020972",
-		Goal:    "查一下 Go 编译速度",
-		Backend: "subagent",
-	})
-	if err != nil || t1.Seq != 1 {
-		t.Fatalf("Dispatch #1 failed: %v %+v", err, t1)
-	}
-	select {
-	case ev := <-events:
-		if ev.Kind != "job_done" || !strings.Contains(ev.Content, "#1") || !strings.Contains(ev.Content, "Snowball 很快") {
-			t.Fatalf("unexpected job_done event: %+v", ev)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatalf("timed out waiting for maid #1 report")
+	// Layer 0 static prompt must mention Mio and maid_dispatch without changing dynamically.
+	sys := eng.BuildStaticSystemPrompt("qq:group:100")
+	if !strings.Contains(sys, "Mio") || !strings.Contains(sys, "maid_dispatch") {
+		t.Fatalf("expected Mio instructions in Layer 0, got: %s", sys)
 	}
 
-	// 2. Cancelled task #2 stops immediately and NEVER reports back.
-	slowLLM := &blockingLLM{
-		started: make(chan struct{}, 1),
-		release: make(chan struct{}),
-	}
-	eng.LLM = slowLLM
-
-	t2, err := pool.Dispatch(core.MaidRequest{
-		Channel: "qq:group:1057020972",
-		Goal:    "漫长的爬虫任务",
-		Backend: "subagent",
-	})
-	if err != nil || t2.Seq != 2 {
-		t.Fatalf("Dispatch #2 failed: %v %+v", err, t2)
-	}
-	<-slowLLM.started
-
-	if summary := pool.ActiveSummary("qq:group:1057020972", time.Now()); !strings.Contains(summary, "#2") {
-		t.Fatalf("expected #2 in ActiveSummary, got: %s", summary)
+	// Layer 2 tail must surface ActiveSummary from MaidService.
+	msgs := eng.BuildEpochMessages("qq:group:100", nil, []core.Event{{
+		Channel: "qq:group:100",
+		Actor:   core.Actor{ID: "737337230", Name: "哥哥", IsMaster: true},
+		Content: "进度咋样",
+	}}, nil, "", time.Now())
+	lastText, _ := msgs[len(msgs)-1].Content.(string)
+	if !strings.Contains(lastText, "女仆长 Mio 执勤中") {
+		t.Fatalf("expected Layer 2 maid summary, got: %s", lastText)
 	}
 
-	stopped := pool.Stop("qq:group:1057020972", 2, "")
-	if len(stopped) != 1 || !strings.Contains(stopped[0], "#2") {
-		t.Fatalf("expected #2 stopped, got: %v", stopped)
+	// Verify maid_dispatch forwards RecentImages and maid_reply / maid_control route cleanly.
+	tc := &core.TurnContext{
+		Engine:       eng,
+		Channel:      "qq:group:100",
+		ActorName:    "哥哥",
+		ActorID:      "737337230",
+		IsMaster:     true,
+		LoadedGroups: map[string]bool{},
+		RecentImages: []string{"/tmp/sample.png"},
 	}
-
-	select {
-	case ev := <-events:
-		t.Fatalf("cancelled maid must never report back, got: %+v", ev)
-	case <-time.After(120 * time.Millisecond):
+	res := eng.Tools.ExecuteBatch(context.Background(), tc, []llm.ToolCall{
+		{ID: "1", Name: "maid_dispatch", Arguments: []byte(`{"goal":"修 bug","workdir":"/tmp"}`)},
+		{ID: "2", Name: "maid_reply", Arguments: []byte(`{"task_id":1,"message":"选方案A"}`)},
+		{ID: "3", Name: "maid_control", Arguments: []byte(`{"action":"stop","task_id":1}`)},
+	}, nil)
+	if len(stub.dispatched) != 1 || len(stub.dispatched[0].RecentImages) != 1 || stub.dispatched[0].RecentImages[0] != "/tmp/sample.png" {
+		t.Fatalf("expected maid_dispatch to forward RecentImages, got %+v", stub.dispatched)
+	}
+	if len(stub.replied) != 1 || stub.replied[0] != "选方案A" || stub.stopped != 1 {
+		t.Fatalf("unexpected reply/stop state: replied=%v stopped=%d res=%+v", stub.replied, stub.stopped, res)
 	}
 }

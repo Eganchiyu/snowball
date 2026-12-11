@@ -63,6 +63,47 @@ func (s *Store) ChannelEventsAfter(channel string, afterSeq int64, limit int) ([
 	return s.ChannelEventsThrough(channel, afterSeq, 0, limit)
 }
 
+// RecentChannelEvents returns the latest limit dialogue events in channel in chronological order.
+func (s *Store) RecentChannelEvents(channel string, limit int) ([]HistoryEvent, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	rows, err := s.db.Query(
+		`SELECT seq, id, source, channel, role, actor_id, actor_name, kind, content, media_json, ts
+		 FROM (
+		     SELECT seq, id, source, channel, role, actor_id, actor_name, kind, content, media_json, ts
+		     FROM events
+		     WHERE channel = ? AND role IN ('user', 'assistant')
+		     ORDER BY seq DESC
+		     LIMIT ?
+		 ) ORDER BY seq ASC`,
+		channel, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []HistoryEvent
+	for rows.Next() {
+		var ev HistoryEvent
+		var tsStr string
+		if err := rows.Scan(
+			&ev.Seq, &ev.ID, &ev.Source, &ev.Channel, &ev.Role,
+			&ev.ActorID, &ev.ActorName, &ev.Kind, &ev.Content, &ev.MediaJSON, &tsStr,
+		); err != nil {
+			return nil, err
+		}
+		if t, perr := time.Parse(time.RFC3339Nano, tsStr); perr == nil {
+			ev.Timestamp = t
+		} else if t2, perr2 := time.Parse(time.RFC3339, tsStr); perr2 == nil {
+			ev.Timestamp = t2
+		}
+		out = append(out, ev)
+	}
+	return out, rows.Err()
+}
+
 // ChannelEventsThrough excludes user messages received after the current batch
 // while retaining assistant replies completed before the turn starts.
 func (s *Store) ChannelEventsThrough(channel string, afterSeq, userThrough int64, limit int) ([]HistoryEvent, error) {

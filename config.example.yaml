@@ -70,16 +70,26 @@ jargon:
   max_inject: 6
   max_inject_chars: 450
 
-# 双模后台小女仆（#1/#2 并行编号、随时 stop_maid 强制叫停）
+# 深度融合女仆长 Mio（无口萝莉女仆长：持久 PTY 终端、精准代码文件、双层记忆、语境秒懂、请示/加塞与输入保护）
 maid:
+  enabled: true
+  name: "Mio"
   max_concurrent: 3
-  # "subagent": 内置 Go 轻量分身；"dsh": 直连宿主机 dsh CLI（零文件 IPC）
-  default_backend: "subagent"
-  dsh_bin: "/home/asumi/Yuki/deploy/dsh-runtime/node_modules/.bin/dsh"
-  dsh_profile: "yuki-maid"
-  workspace_dir: "/home/asumi/snowball/workspace"
-  timeout_seconds: 480
-  max_steps: 15
+  # 优先复用顶层 providers 中同名节点（如 "deepseek"），后续也可填独立 maid.providers 队列
+  provider_name: "deepseek"
+  temperature: 0.3
+  max_tokens: 4096
+  workspace_dir: "/home/asumi/snowball/workspace/maid"
+  # 严格只读引用的机主全局环境档案；Mio 自己的全局补充写入 seed/maid/GLOBAL.md
+  shared_user_memory: "/home/asumi/.dsh/memory/USER.md"
+  timeout_seconds: 900
+  ask_timeout_seconds: 1800
+  max_steps: 40
+  # 输入保护（杜绝 base64/长输出撑爆上下文）与 DeepSeek KV Cache 友好预算
+  max_tool_output_runes: 10000
+  soft_context_runes: 64000
+  hard_context_runes: 100000
+  max_vision_images: 2
 
 # 纯 Go 原生画图与 /抽图 抽卡（延迟组 art，平时 0 Schema 污染）
 art:

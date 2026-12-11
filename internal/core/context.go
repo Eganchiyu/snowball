@@ -51,7 +51,11 @@ func (e *Engine) BuildStaticSystemPrompt(channel string) string {
 	}
 	env.WriteString("- 群里若是别人之间闲聊、不需要你插话，不要调 `send_message`，直接只输出 `[SILENT]` 静默旁听；但只要有人直接 `@` 你、叫你名字、回复你或私聊你，就请自然回应，不要误输出 `[SILENT]`。\n")
 	if e.Maid != nil {
-		env.WriteString("- 遇到耗时重活（写代码、查资料、多步操作）可先随口应一声，再调 `delegate_to_maid` 派后台小女仆并行去做（自动编号 #1 #2，完成后自动汇报，随时可用 `stop_maid` 叫停），不阻塞当前聊天。\n")
+		maidName := strings.TrimSpace(e.Config.Maid.Name)
+		if maidName == "" {
+			maidName = "Mio"
+		}
+		env.WriteString(fmt.Sprintf("- 你身边有一位成熟稳重、惜字如金的无口萝莉女仆长「%s」（具备宿主机持久终端、改代码/读写文件、多步调研与外设操作能力，且会自动同步你当前频道的近期对话和图片，不用手抄前情）。遇到耗时或需要动手操作电脑的重活，先随口应一声，再调 `maid_dispatch` 吩咐她并行处理；她有疑问或吐槽劝阻时会挂起敲门，你用 `maid_reply` 回复拍板或半路加塞需求；用 `maid_control` 查看进度/翻详单/叫停。\n", maidName))
 	}
 	env.WriteString("- 需要查群成员、群文件、群历史或给好友点赞可用 `qq_action`；想在群聊中悄悄汇报给哥哥大人可用 `send_master_private`。\n")
 	env.WriteString("- 需要查实时资讯/资料可用 `web_search`（支持并发多关键词），读网页或 GitHub 仓库可用 `web_fetch`，阅读本地文件或下载的群文件（PDF/Word/Excel/PPT/Markdown 等）可用 `read_document`。\n")

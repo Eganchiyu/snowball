@@ -83,15 +83,40 @@ type ArtConfig struct {
 	EditImageField string   `yaml:"edit_image_field"` // auto, image, image[]
 }
 
-// MaidConfig configures Snowball's dual-mode background maid pool (in-process subagent + host DSH CLI).
+// MaidConfig configures Snowball's integrated Maid ("Mio") background task executor.
 type MaidConfig struct {
-	MaxConcurrent  int    `yaml:"max_concurrent"`
-	DefaultBackend string `yaml:"default_backend"` // "subagent" | "dsh"
-	DSHBin         string `yaml:"dsh_bin"`         // optional path to host dsh binary (e.g. /home/asumi/Yuki/deploy/dsh-runtime/node_modules/.bin/dsh)
-	DSHProfile     string `yaml:"dsh_profile"`     // e.g. "yuki-maid"
-	WorkspaceDir   string `yaml:"workspace_dir"`   // working directory for host dsh tasks
-	TimeoutSeconds int    `yaml:"timeout_seconds"` // hard timeout per task (default 480, max 600)
-	MaxSteps       int    `yaml:"max_steps"`       // max ReAct steps for subagent backend
+	Enabled            *bool            `yaml:"enabled"`               // nil = auto (true unless default_backend == "off" or max_concurrent == 0)
+	Name               string           `yaml:"name"`                  // maid display name (default "Mio")
+	MaxConcurrent      int              `yaml:"max_concurrent"`        // concurrent task slots (default 3)
+	ProviderName       string           `yaml:"provider_name"`         // optional name referencing a node in top-level providers (e.g. "deepseek")
+	Providers          []ProviderConfig `yaml:"providers"`             // optional dedicated LLM failover queue for Mio
+	Temperature        *float64         `yaml:"temperature"`           // default 0.3 for crisp engineering precision
+	MaxTokens          int              `yaml:"max_tokens"`            // default 4096 (code/file writes need >1024)
+	WorkspaceDir       string           `yaml:"workspace_dir"`         // default ./workspace/maid
+	SharedUserMemory   string           `yaml:"shared_user_memory"`    // read-only host USER.md path (e.g. /home/asumi/.dsh/memory/USER.md)
+	TimeoutSeconds     int              `yaml:"timeout_seconds"`       // active compute budget per task (default 900)
+	AskTimeoutSeconds  int              `yaml:"ask_timeout_seconds"`   // max wait when Mio pauses to ask Yuki (default 1800)
+	MaxSteps           int              `yaml:"max_steps"`             // max ReAct tool steps per task (default 40)
+	MaxToolOutputRunes int              `yaml:"max_tool_output_runes"` // single tool inline cap before spill-to-disk (default 10000)
+	SoftContextRunes   int              `yaml:"soft_context_runes"`    // trigger one-shot Epoch pruning to keep KV cache warm (default 64000)
+	HardContextRunes   int              `yaml:"hard_context_runes"`    // absolute pre-flight hard ceiling against runaway bills (default 100000)
+	MaxVisionImages    int              `yaml:"max_vision_images"`     // max inline images kept in Mio context (default 2)
+
+	// Legacy compatibility fields (kept so older config.yaml files still load cleanly).
+	DefaultBackend string `yaml:"default_backend"` // "native" | "subagent" | "dsh" | "off"
+	DSHBin         string `yaml:"dsh_bin"`
+	DSHProfile     string `yaml:"dsh_profile"`
+}
+
+// IsEnabled reports whether the Maid executor should start.
+func (m MaidConfig) IsEnabled() bool {
+	if m.Enabled != nil {
+		return *m.Enabled
+	}
+	if strings.EqualFold(strings.TrimSpace(m.DefaultBackend), "off") {
+		return false
+	}
+	return m.MaxConcurrent != 0
 }
 
 // MCPServerConfig describes one external MCP sidecar (browser / phone / art_gacha / etc.).
@@ -173,10 +198,10 @@ type RhythmConfig struct {
 
 // JargonConfig controls zero-LLM group jargon hint injection and optional background mining.
 type JargonConfig struct {
-	Enabled         bool `yaml:"enabled"`
-	MiningEnabled   bool `yaml:"mining_enabled"`
-	MaxInject       int  `yaml:"max_inject"`
-	MaxInjectChars  int  `yaml:"max_inject_chars"`
+	Enabled        bool `yaml:"enabled"`
+	MiningEnabled  bool `yaml:"mining_enabled"`
+	MaxInject      int  `yaml:"max_inject"`
+	MaxInjectChars int  `yaml:"max_inject_chars"`
 }
 
 // NapCatConfig configures the OneBot v11 / NapCat WebSocket adapter.
@@ -232,25 +257,25 @@ func Default() *Config {
 			GroupDebounceMs:          30000,
 			GroupAddressedDebounceMs: 1800,
 			PrivateDebounceMs:        1500,
-			MaxEnergy:              100,
-			InitialEnergy:          75,
-			MinActiveEnergy:        25,
-			ReplyEnergyCost:        12,
-			EnergyRecoverPerMin:    1.6,
-			ReplyThreshold:         50,
-			ActivitySensitivity:    0.10,
-			ActivityDecay:          0.70,
-			SigmoidCentre:          50.0,
-			SigmoidAlpha:           0.08,
-			ActiveWindowSeconds:    45,
-			PartnerWindowSeconds:   90,
-			MaxPartnerFollowUps:    3,
-			MaxUnaddressedReplies:  1,
-			MaxBotChain:            2,
-			BotChainCooldownSec:    600,
-			HushMinutes:            120,
-			ProactivePerHour:       6,
-			ProactiveMinGapSeconds: 180,
+			MaxEnergy:                90,
+			InitialEnergy:            50,
+			MinActiveEnergy:          25,
+			ReplyEnergyCost:          6,
+			EnergyRecoverPerMin:      0.5,
+			ReplyThreshold:           50,
+			ActivitySensitivity:      0.10,
+			ActivityDecay:            0.70,
+			SigmoidCentre:            50.0,
+			SigmoidAlpha:             0.08,
+			ActiveWindowSeconds:      45,
+			PartnerWindowSeconds:     90,
+			MaxPartnerFollowUps:      3,
+			MaxUnaddressedReplies:    1,
+			MaxBotChain:              2,
+			BotChainCooldownSec:      600,
+			HushMinutes:              120,
+			ProactivePerHour:         6,
+			ProactiveMinGapSeconds:   180,
 		},
 		Jargon: JargonConfig{
 			Enabled:        true,
@@ -259,11 +284,17 @@ func Default() *Config {
 			MaxInjectChars: 450,
 		},
 		Maid: MaidConfig{
-			MaxConcurrent:  3,
-			DefaultBackend: "subagent",
-			DSHProfile:     "yuki-maid",
-			TimeoutSeconds: 480,
-			MaxSteps:       15,
+			Name:               "Mio",
+			MaxConcurrent:      3,
+			MaxTokens:          4096,
+			TimeoutSeconds:     900,
+			AskTimeoutSeconds:  1800,
+			MaxSteps:           40,
+			MaxToolOutputRunes: 10000,
+			SoftContextRunes:   64000,
+			HardContextRunes:   100000,
+			MaxVisionImages:    2,
+			DefaultBackend:     "native",
 		},
 		Art: ArtConfig{
 			Enabled:        false,
@@ -360,19 +391,19 @@ func (c *Config) Normalize() {
 		c.Rhythm.GroupAddressedDebounceMs = 1800
 	}
 	if c.Rhythm.MaxEnergy <= 0 {
-		c.Rhythm.MaxEnergy = 100
+		c.Rhythm.MaxEnergy = 90
 	}
 	if c.Rhythm.InitialEnergy <= 0 {
-		c.Rhythm.InitialEnergy = 75
+		c.Rhythm.InitialEnergy = 50
 	}
 	if c.Rhythm.MinActiveEnergy <= 0 {
 		c.Rhythm.MinActiveEnergy = 25
 	}
 	if c.Rhythm.ReplyEnergyCost <= 0 {
-		c.Rhythm.ReplyEnergyCost = 12
+		c.Rhythm.ReplyEnergyCost = 6
 	}
 	if c.Rhythm.EnergyRecoverPerMin <= 0 {
-		c.Rhythm.EnergyRecoverPerMin = 1.6
+		c.Rhythm.EnergyRecoverPerMin = 0.5
 	}
 	if c.Rhythm.ReplyThreshold <= 0 {
 		c.Rhythm.ReplyThreshold = 50
@@ -422,20 +453,58 @@ func (c *Config) Normalize() {
 	if c.Jargon.MaxInjectChars <= 0 {
 		c.Jargon.MaxInjectChars = 450
 	}
-	if c.Maid.MaxConcurrent <= 0 {
+	if strings.TrimSpace(c.Maid.Name) == "" {
+		c.Maid.Name = "Mio"
+	}
+	if c.Maid.MaxConcurrent < 0 {
+		c.Maid.MaxConcurrent = 3
+	}
+	if c.Maid.MaxConcurrent == 0 && c.Maid.IsEnabled() {
 		c.Maid.MaxConcurrent = 3
 	}
 	if strings.TrimSpace(c.Maid.DefaultBackend) == "" {
-		c.Maid.DefaultBackend = "subagent"
+		c.Maid.DefaultBackend = "native"
+	}
+	if c.Maid.MaxTokens <= 0 {
+		c.Maid.MaxTokens = 4096
 	}
 	if c.Maid.TimeoutSeconds <= 0 {
-		c.Maid.TimeoutSeconds = 480
+		c.Maid.TimeoutSeconds = 900
 	}
-	if c.Maid.TimeoutSeconds > 600 {
-		c.Maid.TimeoutSeconds = 600
+	if c.Maid.TimeoutSeconds > 3600 {
+		c.Maid.TimeoutSeconds = 3600
+	}
+	if c.Maid.AskTimeoutSeconds <= 0 {
+		c.Maid.AskTimeoutSeconds = 1800
 	}
 	if c.Maid.MaxSteps <= 0 {
-		c.Maid.MaxSteps = 15
+		c.Maid.MaxSteps = 40
+	}
+	if c.Maid.MaxToolOutputRunes <= 0 {
+		c.Maid.MaxToolOutputRunes = 10000
+	}
+	if c.Maid.SoftContextRunes <= 0 {
+		c.Maid.SoftContextRunes = 64000
+	}
+	if c.Maid.HardContextRunes <= 0 {
+		c.Maid.HardContextRunes = 100000
+	}
+	if c.Maid.HardContextRunes < c.Maid.SoftContextRunes+4000 {
+		c.Maid.HardContextRunes = c.Maid.SoftContextRunes + 4000
+	}
+	if c.Maid.MaxVisionImages <= 0 {
+		c.Maid.MaxVisionImages = 2
+	}
+	if strings.TrimSpace(c.Maid.WorkspaceDir) == "" {
+		c.Maid.WorkspaceDir = filepath.Join(filepath.Dir(c.SeedDir), "workspace", "maid")
+	}
+	c.Maid.ProviderName = strings.TrimSpace(c.Maid.ProviderName)
+	c.Maid.SharedUserMemory = strings.TrimSpace(c.Maid.SharedUserMemory)
+	for i := range c.Maid.Providers {
+		if strings.TrimSpace(c.Maid.Providers[i].Name) == "" {
+			c.Maid.Providers[i].Name = fmt.Sprintf("maid-provider-%d", i+1)
+		}
+		c.Maid.Providers[i].BaseURL = strings.TrimRight(strings.TrimSpace(c.Maid.Providers[i].BaseURL), "/")
 	}
 	c.Art.BaseURL = strings.TrimRight(strings.TrimSpace(c.Art.BaseURL), "/")
 	if c.Art.TimeoutSeconds <= 0 {

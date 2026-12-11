@@ -42,7 +42,7 @@ type Engine struct {
 	LLM    llm.Provider
 	Tools  *ToolRegistry
 	Sender Sender
-	Maid   *MaidPool
+	Maid   MaidService
 	Focus  *SoftFocusManager
 	Images *ImageIndex
 
@@ -183,6 +183,15 @@ func (e *Engine) ProcessTurn(ctx context.Context, batch []Event) (TurnReport, er
 	systemPrompt := e.BuildStaticSystemPrompt(channel)
 	messages := e.BuildEpochMessages(channel, epochHistory, batch, recalled, jargonHint, started)
 
+	var batchImages []string
+	for _, ev := range batch {
+		for _, m := range ev.Media {
+			if m.Kind == "image" && strings.TrimSpace(m.Path) != "" {
+				batchImages = append(batchImages, strings.TrimSpace(m.Path))
+			}
+		}
+	}
+
 	tc := &TurnContext{
 		Engine:        e,
 		Channel:       channel,
@@ -191,6 +200,7 @@ func (e *Engine) ProcessTurn(ctx context.Context, batch []Event) (TurnReport, er
 		IsMaster:      allMaster,
 		LoadedGroups:  make(map[string]bool),
 		AllowOutbound: true,
+		RecentImages:  batchImages,
 	}
 	// Restore active channel soft-focus group (appended after static eager tools to protect KV prefix).
 	if e.Focus != nil {

@@ -57,8 +57,9 @@ func RegisterBuiltinWithArtPool(e *core.Engine, artPool *art.JobPool) {
 	e.Tools.Register(&webFetchTool{})
 	e.Tools.Register(&readDocumentTool{})
 	if e.Maid != nil {
-		e.Tools.Register(&delegateMaidTool{})
-		e.Tools.Register(&stopMaidTool{})
+		e.Tools.Register(&maidDispatchTool{})
+		e.Tools.Register(&maidReplyTool{})
+		e.Tools.Register(&maidControlTool{})
 	}
 	if strings.TrimSpace(e.Config.CameraBridgeURL) != "" {
 		e.Tools.RegisterDeferred("vision", "瞄一眼哥哥宿舍桌面外置摄像头与电脑当前画面（仅自己看，严禁发群原图）", &captureFrameTool{})
@@ -696,23 +697,23 @@ func isLikelyBase64(s string) bool {
 	return err == nil
 }
 
-type delegateMaidTool struct{}
+type maidDispatchTool struct{}
 
-func (*delegateMaidTool) ConcurrentSafe() bool { return false }
+func (*maidDispatchTool) ConcurrentSafe() bool { return false }
 
-func (*delegateMaidTool) Definition() llm.ToolDefinition {
+func (*maidDispatchTool) Definition() llm.ToolDefinition {
 	return llm.ToolDefinition{
 		Type: "function",
 		Function: llm.FunctionDefinition{
-			Name:        "delegate_to_maid",
-			Description: "把耗时重活派给后台小女仆并行异步处理（自动编号 #1 #2，不阻塞当前聊天，完成后自动汇报）。",
+			Name:        "maid_dispatch",
+			Description: "吩咐女仆长 Mio 在后台异步干电脑重活（持久终端、写改代码、跑脚本、多源调研、处理文件、操控浏览器等，不阻塞当前聊天；系统会自动把近期对话、原图和记忆同步给她，不用手抄前情）。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"goal":        map[string]any{"type": "string", "description": "清晰的任务目标。"},
-					"context":     map[string]any{"type": "string", "description": "可选：补充背景信息。"},
-					"backend":     map[string]any{"type": "string", "enum": []string{"auto", "subagent", "dsh"}, "description": "执行后端：subagent（轻量工具分身）或 dsh（宿主机工程重活）。"},
-					"tool_groups": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：为 subagent 预挂载的扩展工具组名。"},
+					"goal":        map[string]any{"type": "string", "description": "给 Mio 的任务目标（自然说清要做什么即可）。"},
+					"context":     map[string]any{"type": "string", "description": "可选：额外强调的细节、验收标准或偏好。"},
+					"workdir":     map[string]any{"type": "string", "description": "可选：目标项目或工作目录路径（如 /home/asumi/snowball；留空则自动使用独立任务目录）。"},
+					"tool_groups": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：预先替 Mio 挂载的扩展工具组名（如 [\"browser\"]、[\"biandan\"]、[\"art\"]）。"},
 				},
 				"required": []string{"goal"},
 			},
@@ -720,73 +721,146 @@ func (*delegateMaidTool) Definition() llm.ToolDefinition {
 	}
 }
 
-func (*delegateMaidTool) Execute(_ context.Context, tc *core.TurnContext, rawArgs json.RawMessage) core.ToolResult {
+func (*maidDispatchTool) Execute(_ context.Context, tc *core.TurnContext, rawArgs json.RawMessage) core.ToolResult {
 	if tc.Engine.Maid == nil {
-		return core.ToolResult{Output: "后台小女仆池未初始化。", IsError: true}
+		return core.ToolResult{Output: "女仆长执行器未启用。", IsError: true}
 	}
 	var args struct {
 		Goal       string   `json:"goal"`
 		Context    string   `json:"context"`
-		Backend    string   `json:"backend"`
+		WorkDir    string   `json:"workdir"`
 		ToolGroups []string `json:"tool_groups"`
 	}
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
 		return core.ToolResult{Output: "参数解析失败: " + err.Error(), IsError: true}
 	}
 	task, err := tc.Engine.Maid.Dispatch(core.MaidRequest{
-		Channel:    tc.Channel,
-		ActorName:  tc.ActorName,
-		ActorID:    tc.ActorID,
-		IsMaster:   tc.IsMaster,
-		Goal:       args.Goal,
-		Context:    args.Context,
-		Backend:    args.Backend,
-		ToolGroups: args.ToolGroups,
+		Channel:      tc.Channel,
+		ActorName:    tc.ActorName,
+		ActorID:      tc.ActorID,
+		IsMaster:     tc.IsMaster,
+		Goal:         args.Goal,
+		Context:      args.Context,
+		WorkDir:      args.WorkDir,
+		ToolGroups:   args.ToolGroups,
+		RecentImages: append([]string(nil), tc.RecentImages...),
+		RecentNotes:  append([]string(nil), tc.ToolFoldNotes...),
 	})
 	if err != nil {
-		return core.ToolResult{Output: "派发失败: " + err.Error(), IsError: true}
+		return core.ToolResult{Output: "派单失败: " + err.Error(), IsError: true}
 	}
-	tc.ToolFoldNotes = append(tc.ToolFoldNotes, fmt.Sprintf("[已派小女仆 #%d(%s) 处理：%s]", task.Seq, task.Backend, args.Goal))
+	maidName := tc.Engine.Config.Maid.Name
+	if strings.TrimSpace(maidName) == "" {
+		maidName = "Mio"
+	}
+	tc.ToolFoldNotes = append(tc.ToolFoldNotes, fmt.Sprintf("[已吩咐女仆长 %s #%d 处理：%s]", maidName, task.Seq, args.Goal))
 	return core.ToolResult{
-		Output: fmt.Sprintf("已派发小女仆 #%d（后端：%s），后台并行执行中，完成后会自动汇报。", task.Seq, task.Backend),
+		Output: fmt.Sprintf("已交给女仆长 %s（#%d），已同步现场语境与图片；后台异步执行中，做好会自动端托盘汇报，有疑问会敲门请示。", maidName, task.Seq),
 	}
 }
 
-type stopMaidTool struct{}
+type maidReplyTool struct{}
 
-func (*stopMaidTool) ConcurrentSafe() bool { return false }
+func (*maidReplyTool) ConcurrentSafe() bool { return false }
 
-func (*stopMaidTool) Definition() llm.ToolDefinition {
+func (*maidReplyTool) Definition() llm.ToolDefinition {
 	return llm.ToolDefinition{
 		Type: "function",
 		Function: llm.FunctionDefinition{
-			Name:        "stop_maid",
-			Description: "强制叫停当前会话正在跑的小女仆任务（不传参数=全停；传 task_id 或 keyword 精准停止；叫停后不会再汇报）。",
+			Name:        "maid_reply",
+			Description: "给女仆长 Mio 递话：用来回答她的敲门请示（唤醒挂起任务无缝续跑），或在任务进行中半路加塞、补充细节、调整要求（无需杀掉重来）。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"task_id": map[string]any{"type": "integer", "description": "可选：小女仆编号（如 1、2）。"},
-					"keyword": map[string]any{"type": "string", "description": "可选：任务关键词匹配。"},
+					"task_id": map[string]any{"type": "integer", "description": "可选：任务编号（如 1、2；留空自动匹配当前等拍板或最新在跑任务）。"},
+					"keyword": map[string]any{"type": "string", "description": "可选：按任务关键词匹配。"},
+					"message": map[string]any{"type": "string", "description": "要转达给 Mio 的拍板决定、补充要求或回应。"},
 				},
+				"required": []string{"message"},
 			},
 		},
 	}
 }
 
-func (*stopMaidTool) Execute(_ context.Context, tc *core.TurnContext, rawArgs json.RawMessage) core.ToolResult {
+func (*maidReplyTool) Execute(_ context.Context, tc *core.TurnContext, rawArgs json.RawMessage) core.ToolResult {
 	if tc.Engine.Maid == nil {
-		return core.ToolResult{Output: "后台小女仆池未初始化。", IsError: true}
+		return core.ToolResult{Output: "女仆长执行器未启用。", IsError: true}
 	}
 	var args struct {
 		TaskID  int    `json:"task_id"`
 		Keyword string `json:"keyword"`
+		Message string `json:"message"`
 	}
-	_ = json.Unmarshal(rawArgs, &args)
-	stopped := tc.Engine.Maid.Stop(tc.Channel, args.TaskID, args.Keyword)
-	if len(stopped) == 0 {
-		return core.ToolResult{Output: "当前会话没有匹配的在跑小女仆任务。"}
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return core.ToolResult{Output: "参数解析失败: " + err.Error(), IsError: true}
 	}
-	return core.ToolResult{Output: "已强制叫停：" + strings.Join(stopped, "、")}
+	view, err := tc.Engine.Maid.Reply(tc.Channel, args.TaskID, args.Keyword, args.Message)
+	if err != nil {
+		return core.ToolResult{Output: "递话失败: " + err.Error(), IsError: true}
+	}
+	if view.Status == "waiting_input" {
+		return core.ToolResult{Output: fmt.Sprintf("已回复 #%d，Mio 已唤醒并从断点继续执行。", view.Seq)}
+	}
+	return core.ToolResult{Output: fmt.Sprintf("已把补充纸条塞给正在干活的 #%d，她下一步就会看到。", view.Seq)}
+}
+
+type maidControlTool struct{}
+
+func (*maidControlTool) ConcurrentSafe() bool { return false }
+
+func (*maidControlTool) Definition() llm.ToolDefinition {
+	return llm.ToolDefinition{
+		Type: "function",
+		Function: llm.FunctionDefinition{
+			Name:        "maid_control",
+			Description: "管理女仆长 Mio 的任务：peek 看实时进度与步数、detail 翻开已完成任务的托盘详单抽屉、stop 强制叫停并终止终端进程树（叫停后不汇报）。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"action":  map[string]any{"type": "string", "enum": []string{"peek", "detail", "stop"}, "description": "操作类型。"},
+					"task_id": map[string]any{"type": "integer", "description": "可选：任务编号（如 1、2；stop 时不传 task_id 与 keyword 代表全停）。"},
+					"keyword": map[string]any{"type": "string", "description": "可选：任务关键词。"},
+				},
+				"required": []string{"action"},
+			},
+		},
+	}
+}
+
+func (*maidControlTool) Execute(_ context.Context, tc *core.TurnContext, rawArgs json.RawMessage) core.ToolResult {
+	if tc.Engine.Maid == nil {
+		return core.ToolResult{Output: "女仆长执行器未启用。", IsError: true}
+	}
+	var args struct {
+		Action  string `json:"action"`
+		TaskID  int    `json:"task_id"`
+		Keyword string `json:"keyword"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return core.ToolResult{Output: "参数解析失败: " + err.Error(), IsError: true}
+	}
+	switch strings.ToLower(strings.TrimSpace(args.Action)) {
+	case "peek":
+		out, err := tc.Engine.Maid.Peek(tc.Channel, args.TaskID, args.Keyword)
+		if err != nil {
+			return core.ToolResult{Output: "查询进度失败: " + err.Error(), IsError: true}
+		}
+		return core.ToolResult{Output: out}
+	case "detail":
+		out, err := tc.Engine.Maid.Detail(tc.Channel, args.TaskID, args.Keyword)
+		if err != nil {
+			return core.ToolResult{Output: "读取详单失败: " + err.Error(), IsError: true}
+		}
+		return core.ToolResult{Output: out}
+	case "stop":
+		stopped := tc.Engine.Maid.Stop(tc.Channel, args.TaskID, args.Keyword)
+		if len(stopped) == 0 {
+			return core.ToolResult{Output: "当前会话没有匹配的在跑任务。"}
+		}
+		return core.ToolResult{Output: "已强制叫停：" + strings.Join(stopped, "、")}
+	default:
+		return core.ToolResult{Output: fmt.Sprintf("未知 action %q（可用 peek / detail / stop）。", args.Action), IsError: true}
+	}
 }
 
 type loadToolsTool struct{}

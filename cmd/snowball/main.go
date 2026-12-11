@@ -24,6 +24,7 @@ import (
 	"snowball/internal/inbound"
 	"snowball/internal/jargon"
 	"snowball/internal/llm"
+	"snowball/internal/maid"
 	"snowball/internal/mcp"
 	"snowball/internal/memory"
 	"snowball/internal/tools"
@@ -189,9 +190,16 @@ func runChat(args []string) {
 	jm, _ := jargon.NewMatcher(st.DB())
 	llmClient := llm.NewClient(cfg.Providers, cfg.LLM)
 	eng := core.NewEngine(cfg, seed, st, jm, llmClient, &cliSender{name: cfg.Name})
-	eng.Maid = core.NewMaidPool(eng, func(ev core.Event) {
-		fmt.Printf("\n[后台小女仆汇报]\n%s\n%s> ", ev.Content, cfg.MasterName)
-	})
+	if cfg.Maid.IsEnabled() {
+		maidMgr, merr := maid.NewManager(eng, func(ev core.Event) {
+			fmt.Printf("\n[女仆长 %s 汇报]\n%s\n%s> ", cfg.Maid.Name, ev.Content, cfg.MasterName)
+		}, slog.Default())
+		if merr != nil {
+			fatal(merr)
+		}
+		defer maidMgr.Close()
+		eng.Maid = maidMgr
+	}
 	tools.RegisterBuiltin(eng)
 	mcpClients := mountMCPServers(context.Background(), cfg.MCP, eng.Tools, slog.Default())
 	defer closeMCPClients(mcpClients)
@@ -355,8 +363,13 @@ func runDaemon(args []string) {
 	}
 	guard := core.NewRhythmGuard(cfg, groupState)
 	rt := core.NewRuntime(eng, guard, logger)
-	if cfg.Maid.MaxConcurrent > 0 && cfg.Maid.DefaultBackend != "off" {
-		eng.Maid = core.NewMaidPool(eng, rt.Submit)
+	if cfg.Maid.IsEnabled() {
+		maidMgr, merr := maid.NewManager(eng, rt.Submit, logger)
+		if merr != nil {
+			fatal(merr)
+		}
+		defer maidMgr.Close()
+		eng.Maid = maidMgr
 	}
 
 	var adapter *napcat.Adapter
