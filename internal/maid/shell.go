@@ -66,7 +66,7 @@ func startPTYSession(id, name, workdir string, env []string) (*ptySession, error
 	if len(baseEnv) == 0 {
 		baseEnv = os.Environ()
 	}
-	baseEnv = enrichHostPath(baseEnv)
+	baseEnv = sanitizeHostEnv(enrichHostPath(baseEnv))
 	cmd.Env = append(baseEnv,
 		"TERM=dumb",
 		"PAGER=cat",
@@ -489,6 +489,36 @@ func enrichHostPath(env []string) []string {
 		out[pathIdx] = joined
 	} else {
 		out = append(out, joined)
+	}
+	return out
+}
+
+var caEnvKeys = map[string]bool{
+	"CURL_CA_BUNDLE":      true,
+	"SSL_CERT_FILE":       true,
+	"SSL_CERT_DIR":        true,
+	"REQUESTS_CA_BUNDLE":  true,
+	"PIP_CERT":            true,
+	"GIT_SSL_CAINFO":      true,
+	"NODE_EXTRA_CA_CERTS": true,
+}
+
+// sanitizeHostEnv strips dangling CA bundle env vars (e.g. deleted sandbox /tmp/proxy_cert_*.pem)
+// so curl, git, pip, python requests, and node work reliably inside Mio's persistent PTY.
+func sanitizeHostEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		eq := strings.IndexByte(kv, '=')
+		if eq > 0 {
+			k := kv[:eq]
+			v := strings.TrimSpace(kv[eq+1:])
+			if caEnvKeys[k] && v != "" {
+				if _, err := os.Stat(v); err != nil {
+					continue
+				}
+			}
+		}
+		out = append(out, kv)
 	}
 	return out
 }

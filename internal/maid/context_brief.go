@@ -78,6 +78,14 @@ func BuildContextBrief(
 	for _, p := range req.RecentImages {
 		addImage(p)
 	}
+	// Attach images explicitly referenced by [img:XXX] in Yuki's goal or context.
+	if eng.Images != nil {
+		for _, tag := range imgTagExtractRe.FindAllString(req.Goal+" "+req.Context, 4) {
+			if p, ok := eng.Images.Resolve(tag); ok {
+				addImage(p)
+			}
+		}
+	}
 
 	if eng.Store != nil && req.Channel != "" {
 		hist, err := eng.Store.RecentChannelEvents(req.Channel, 18)
@@ -99,12 +107,11 @@ func BuildContextBrief(
 				if rs := []rune(line); len(rs) > 400 {
 					line = string(rs[:400]) + "…"
 				}
-				// Resolve any [img:XXX] tags mentioned in recent dialogue.
+				// Resolve [img:XXX] paths in text for Mio's reference without auto-attaching unrelated past photos.
 				if eng.Images != nil {
 					for _, tag := range imgTagExtractRe.FindAllString(line, 4) {
 						if p, ok := eng.Images.Resolve(tag); ok {
 							line += fmt.Sprintf(" (%s=%s)", tag, p)
-							addImage(p)
 						}
 					}
 				}
@@ -121,7 +128,6 @@ func BuildContextBrief(
 										tag = eng.Images.Tag(m.Path)
 									}
 									line += fmt.Sprintf(" [本地图:%s %s]", tag, m.Path)
-									addImage(m.Path)
 								}
 							case "file":
 								if m.Name != "" || m.FileID != "" {
