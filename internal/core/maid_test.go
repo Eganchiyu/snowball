@@ -44,7 +44,7 @@ func TestMaidToolsContractAndLayer2Summary(t *testing.T) {
 	st, _ := memory.OpenStore(dir, memory.NoopEmbedder{})
 	defer st.Close()
 
-	stub := &stubMaidService{summary: "【女仆长 Mio 执勤中】\n- #1「测试」[等你拍板]"}
+	stub := &stubMaidService{summary: "【Mio 后台任务进行中】\n- #1「测试」[等待确认]"}
 	eng := core.NewEngine(config.Default(), seed, st, nil, &scriptedLLM{}, &recordedSender{})
 	eng.Maid = stub
 	tools.RegisterBuiltin(eng)
@@ -62,7 +62,7 @@ func TestMaidToolsContractAndLayer2Summary(t *testing.T) {
 		Content: "进度咋样",
 	}}, nil, "", time.Now())
 	lastText, _ := msgs[len(msgs)-1].Content.(string)
-	if !strings.Contains(lastText, "女仆长 Mio 执勤中") {
+	if !strings.Contains(lastText, "Mio 后台任务进行中") {
 		t.Fatalf("expected Layer 2 maid summary, got: %s", lastText)
 	}
 

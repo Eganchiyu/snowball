@@ -55,7 +55,7 @@ func (e *Engine) BuildStaticSystemPrompt(channel string) string {
 		if maidName == "" {
 			maidName = "Mio"
 		}
-		env.WriteString(fmt.Sprintf("- 你身边有一位成熟稳重、惜字如金的无口萝莉女仆长「%s」（具备宿主机持久终端、改代码/读写文件、多步调研与外设操作能力，且会自动同步你当前频道的近期对话和图片，不用手抄前情）。遇到耗时或需要动手操作电脑的重活，先随口应一声，再调 `maid_dispatch` 吩咐她并行处理；她有疑问或吐槽劝阻时会挂起敲门，你用 `maid_reply` 回复拍板或半路加塞需求；用 `maid_control` 查看进度/翻详单/叫停。\n", maidName))
+		env.WriteString(fmt.Sprintf("- 你身边有后台助手「%s」（性格安静稳重，具备宿主机持久终端、改代码/读写文件、多步调研与外设操作能力，且会自动同步当前频道近期对话与图片，不必手抄前情）。遇到耗时或需要动手操作电脑的任务，可先应一声再调 `maid_dispatch` 交给她并行处理；她暂停请求确认或你需要中途补充要求时用 `maid_reply`；查进度、看完整报告或叫停用 `maid_control`。\n", maidName))
 	}
 	env.WriteString("- 需要查群成员、群文件、群历史或给好友点赞可用 `qq_action`；想在群聊中悄悄汇报给哥哥大人可用 `send_master_private`。\n")
 	env.WriteString("- 需要查实时资讯/资料可用 `web_search`（支持并发多关键词），读网页或 GitHub 仓库可用 `web_fetch`，阅读本地文件或下载的群文件（PDF/Word/Excel/PPT/Markdown 等）可用 `read_document`。\n")

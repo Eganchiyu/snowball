@@ -192,7 +192,7 @@ func runChat(args []string) {
 	eng := core.NewEngine(cfg, seed, st, jm, llmClient, &cliSender{name: cfg.Name})
 	if cfg.Maid.IsEnabled() {
 		maidMgr, merr := maid.NewManager(eng, func(ev core.Event) {
-			fmt.Printf("\n[女仆长 %s 汇报]\n%s\n%s> ", cfg.Maid.Name, ev.Content, cfg.MasterName)
+			fmt.Printf("\n[%s 汇报]\n%s\n%s> ", cfg.Maid.Name, ev.Content, cfg.MasterName)
 		}, slog.Default())
 		if merr != nil {
 			fatal(merr)

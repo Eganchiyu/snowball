@@ -270,10 +270,10 @@ func (m *Manager) Detail(channel string, taskSeq int, keyword string) (string, e
 	var b strings.Builder
 	b.WriteString(formatJobPeek(m.maidName(), *rec))
 	if rec.Summary != "" {
-		b.WriteString("\n\n【交付摘要】\n" + rec.Summary)
+		b.WriteString("\n\n【结果摘要】\n" + rec.Summary)
 	}
 	if len(rec.Deliverables) > 0 {
-		b.WriteString("\n\n【托盘文件】")
+		b.WriteString("\n\n【产出文件】")
 		for _, p := range rec.Deliverables {
 			b.WriteString("\n- " + p)
 		}
@@ -282,9 +282,9 @@ func (m *Manager) Detail(channel string, taskSeq int, keyword string) (string, e
 		if raw, rerr := os.ReadFile(rec.ReportPath); rerr == nil && len(raw) > 0 {
 			text, _ := SanitizeText(strings.TrimSpace(string(raw)))
 			if rs := []rune(text); len(rs) > 8000 {
-				text = string(rs[:8000]) + fmt.Sprintf("\n... [详单过长，完整路径：%s]", rec.ReportPath)
+				text = string(rs[:8000]) + fmt.Sprintf("\n... [报告过长，完整路径：%s]", rec.ReportPath)
 			}
-			b.WriteString("\n\n【抽屉详单】\n" + text)
+			b.WriteString("\n\n【完整报告】\n" + text)
 		}
 	}
 	return b.String(), nil
@@ -340,7 +340,7 @@ func (m *Manager) ActiveSummary(channel string, now time.Time) string {
 	sort.Slice(active, func(i, j int) bool { return active[i].Seq < active[j].Seq })
 
 	var b strings.Builder
-	b.WriteString(fmt.Sprintf("【女仆长 %s 执勤中（完成后会自动端托盘汇报；等拍板用 maid_reply，叫停用 maid_control）】", m.maidName()))
+	b.WriteString(fmt.Sprintf("【%s 后台任务进行中（完成后会自动汇报；待确认用 maid_reply，叫停用 maid_control）】", m.maidName()))
 	for i, rec := range active {
 		if i >= 4 {
 			b.WriteString(fmt.Sprintf("\n- …另有 %d 个任务", len(active)-4))
@@ -348,7 +348,7 @@ func (m *Manager) ActiveSummary(channel string, now time.Time) string {
 		}
 		elapsed := humanAge(now.Sub(rec.CreatedAt))
 		if rec.Status == "waiting_input" {
-			b.WriteString(fmt.Sprintf("\n- #%d「%s」[等你拍板 · 已跑 %s]：%s",
+			b.WriteString(fmt.Sprintf("\n- #%d「%s」[等待确认 · 已跑 %s]：%s",
 				rec.Seq, truncateStr(rec.Goal, 22), elapsed, truncateStr(rec.PendingAsk, 60)))
 		} else {
 			prog := rec.Progress
@@ -485,7 +485,7 @@ func (m *Manager) executeJob(rt *liveJob, req core.MaidRequest) {
 		ID:              "maid-done-" + recSnap.UID,
 		Source:          "maid",
 		Channel:         recSnap.Channel,
-		Actor:           core.Actor{ID: "maid", Name: fmt.Sprintf("女仆长%s#%d", m.maidName(), recSnap.Seq), IsMaster: rt.isMaster},
+		Actor:           core.Actor{ID: "maid", Name: fmt.Sprintf("%s#%d", m.maidName(), recSnap.Seq), IsMaster: rt.isMaster},
 		Kind:            "job_done",
 		Content:         reportText,
 		HistorySummary:  histSummary,
@@ -512,7 +512,7 @@ func (m *Manager) pauseAndAskYuki(ctx context.Context, rt *liveJob, question str
 	}
 	rt.rec.Status = "waiting_input"
 	rt.rec.PendingAsk = question
-	rt.rec.Progress = "等待小姐拍板"
+	rt.rec.Progress = "等待确认"
 	_ = m.store.Upsert(rt.rec)
 	seq := rt.rec.Seq
 	ch := rt.rec.Channel
@@ -523,17 +523,17 @@ func (m *Manager) pauseAndAskYuki(ctx context.Context, rt *liveJob, question str
 
 	if m.onEvent != nil {
 		content := fmt.Sprintf(
-			"女仆长 %s（#%d「%s」）轻轻敲门请示小姐：\n%s\n\n（请决定后调用 `maid_reply(task_id=%d, message=\"...\")` 让 %s 继续；若需先问哥哥再拍板也可先聊，任务会保持挂起。）",
+			"%s（#%d「%s」）暂停并请求确认：\n%s\n\n（决定后调用 `maid_reply(task_id=%d, message=\"...\")` 让 %s 继续；如需先问清楚也可以先聊，任务会保持等待。）",
 			m.maidName(), seq, truncateStr(goal, 28), askLine, seq, m.maidName(),
 		)
 		m.onEvent(core.Event{
 			ID:              fmt.Sprintf("maid-ask-%s-%d", uid, time.Now().UnixNano()),
 			Source:          "maid",
 			Channel:         ch,
-			Actor:           core.Actor{ID: "maid", Name: fmt.Sprintf("女仆长%s#%d", m.maidName(), seq), IsMaster: isMaster},
+			Actor:           core.Actor{ID: "maid", Name: fmt.Sprintf("%s#%d", m.maidName(), seq), IsMaster: isMaster},
 			Kind:            "maid_ask",
 			Content:         content,
-			HistorySummary:  fmt.Sprintf("[女仆长%s #%d 请示：%s]", m.maidName(), seq, truncateStr(question, 60)),
+			HistorySummary:  fmt.Sprintf("[%s #%d 请求确认：%s]", m.maidName(), seq, truncateStr(question, 60)),
 			AddressedToSelf: true,
 			Timestamp:       time.Now().UTC(),
 		})
@@ -552,7 +552,7 @@ func (m *Manager) pauseAndAskYuki(ctx context.Context, rt *liveJob, question str
 		if rt.rec.Status == "waiting_input" {
 			rt.rec.Status = "running"
 			rt.rec.PendingAsk = ""
-			rt.rec.Progress = "已收到小姐回复，继续处理"
+			rt.rec.Progress = "已收到回复，继续处理"
 			_ = m.store.Upsert(rt.rec)
 		}
 		m.mu.Unlock()
@@ -567,13 +567,13 @@ func (m *Manager) pauseAndAskYuki(ctx context.Context, rt *liveJob, question str
 			_ = m.store.Upsert(rt.rec)
 		}
 		m.mu.Unlock()
-		return "", fmt.Errorf("等待小姐回复超时（%s）", askTTL)
+		return "", fmt.Errorf("等待回复超时（%s）", askTTL)
 	}
 }
 
 func (m *Manager) buildTrayEvent(rec JobRecord, out taskOutcome) (string, []core.MediaAttachment, string) {
 	var b strings.Builder
-	b.WriteString(fmt.Sprintf("女仆长 %s 端上托盘（#%d「%s」）：\n", m.maidName(), rec.Seq, truncateStr(rec.Goal, 32)))
+	b.WriteString(fmt.Sprintf("%s 汇报（#%d「%s」）：\n", m.maidName(), rec.Seq, truncateStr(rec.Goal, 32)))
 	if out.err != nil {
 		b.WriteString(fmt.Sprintf("状态：未完成（%v）\n", out.err))
 		if out.summary != "" {
@@ -581,7 +581,7 @@ func (m *Manager) buildTrayEvent(rec JobRecord, out taskOutcome) (string, []core
 		}
 	} else {
 		b.WriteString("状态：已完成\n")
-		b.WriteString("汇报：\n" + truncateStr(out.summary, 1800) + "\n")
+		b.WriteString("结果：\n" + truncateStr(out.summary, 1800) + "\n")
 	}
 
 	var media []core.MediaAttachment
@@ -607,17 +607,16 @@ func (m *Manager) buildTrayEvent(rec JobRecord, out taskOutcome) (string, []core
 		}
 	}
 	if len(validImages) > 0 {
-		b.WriteString("\n托盘图片（可直接用 [img:XXX] 发给群友或哥哥）：\n- " + strings.Join(validImages, "\n- ") + "\n")
+		b.WriteString("\n产出图片（可直接用 [img:XXX] 发送）：\n- " + strings.Join(validImages, "\n- ") + "\n")
 	}
 	if len(validFiles) > 0 {
-		b.WriteString("\n托盘文件（可直接传给 send_message(files=[...])）：\n- " + strings.Join(validFiles, "\n- ") + "\n")
+		b.WriteString("\n产出文件（可直接传给 send_message(files=[...])）：\n- " + strings.Join(validFiles, "\n- ") + "\n")
 	}
 	if out.reportPath != "" {
-		b.WriteString(fmt.Sprintf("\n完整详单抽屉：%s（如需细看可调用 maid_control(action=\"detail\", task_id=%d)）\n", out.reportPath, rec.Seq))
+		b.WriteString(fmt.Sprintf("\n完整报告：%s（如需细看可调用 maid_control(action=\"detail\", task_id=%d)）\n", out.reportPath, rec.Seq))
 	}
-	b.WriteString("\n（请用 Yuki 自己的口吻自然向哥哥或群友转述成果，也可以顺嘴吐槽两句女仆长。）")
 
-	histSummary := fmt.Sprintf("[女仆长%s #%d 交付(%s)：%s]", m.maidName(), rec.Seq, rec.Status, truncateStr(out.summary, 90))
+	histSummary := fmt.Sprintf("[%s #%d 汇报(%s)：%s]", m.maidName(), rec.Seq, rec.Status, truncateStr(out.summary, 90))
 	return strings.TrimSpace(b.String()), media, histSummary
 }
 
@@ -700,12 +699,12 @@ func formatJobPeek(name string, rec JobRecord) string {
 		hitRate = float64(rec.CachedTokens) * 100.0 / float64(rec.PromptTokens)
 	}
 	var lines []string
-	lines = append(lines, fmt.Sprintf("女仆长 %s #%d [%s]：%s", name, rec.Seq, rec.Status, rec.Goal))
+	lines = append(lines, fmt.Sprintf("%s #%d [%s]：%s", name, rec.Seq, rec.Status, rec.Goal))
 	if rec.Progress != "" {
 		lines = append(lines, "- 当前进度："+rec.Progress)
 	}
 	if rec.PendingAsk != "" {
-		lines = append(lines, "- 待拍板问题："+rec.PendingAsk)
+		lines = append(lines, "- 待确认问题："+rec.PendingAsk)
 	}
 	if rec.WorkDir != "" {
 		lines = append(lines, "- 工作目录："+rec.WorkDir)

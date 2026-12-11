@@ -49,7 +49,7 @@ func (m *Manager) buildStaticSystemPrompt() string {
 	guide.WriteString("- 多终端 `terminal`：面向交互式程序（REPL/SSH/调试器/后台服务），支持 `open`/`send`/`read`/`signal`/`list`/`close`。\n")
 	guide.WriteString("- 文件与代码：`read_file`（支持行号切片与安全看图，自动拦截二进制/base64）、`write_file`（原子落盘）、`edit_file`（精确字面量替换）、`glob_files`、`grep_search`。\n")
 	guide.WriteString("- 双层记忆：`maid_memory_read` / `maid_memory_update`（全局写 `seed/maid/GLOBAL.md`，项目自动落 `<repo>/.dsh/MEMORY.md` 或 `seed/maid/projects/<slug>.md`）。仅在出现新的稳定环境事实或项目约定时更新。\n")
-	guide.WriteString("- 协同工具：`progress_note`（更新一句话状态，不刷屏）、`ask_yuki`（确实需拍板、人工交互或驳回离谱要求时挂起请示小姐）、`finish_task`（任务收尾端上托盘）。\n")
+	guide.WriteString("- 协同工具：`progress_note`（更新一句话状态，不刷屏）、`ask_yuki`（确实需确认、人工交互或发现需求明显不合理时暂停询问 Yuki）、`finish_task`（任务完成后提交结果）。\n")
 	guide.WriteString("- 安全护栏：所有长输出超限会自动落盘至 `spills/`，请按路径用 `read_file`/`grep_search` 精读，不要重复执行同一条刷屏命令；严禁把图片转成 base64 文本打印到终端。")
 	if groups := m.engine.Tools.DeferredGroups(); len(groups) > 0 {
 		guide.WriteString("\n- 复用主引擎扩展工具包（需要时调 `load_tools(groups=[...])` 按需挂载）：")
@@ -219,7 +219,7 @@ func mioNativeToolDefs() []llm.ToolDefinition {
 			Type: "function",
 			Function: llm.FunctionDefinition{
 				Name:        "progress_note",
-				Description: "更新当前任务的一句话实时进度（仅显示在小姐的状态条，不发消息打扰）。",
+				Description: "更新当前任务的一句话实时进度（仅显示在状态栏，不发消息打扰）。",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -233,11 +233,11 @@ func mioNativeToolDefs() []llm.ToolDefinition {
 			Type: "function",
 			Function: llm.FunctionDefinition{
 				Name:        "ask_yuki",
-				Description: "挂起当前任务并轻敲小姐（Yuki）门请示或淡淡劝阻。仅在存在关键歧义、需要人工交互，或小姐提了明显不合理/有大坑的需求时使用；小姐回复后原断点无缝续跑。",
+				Description: "暂停当前任务并向 Yuki 确认问题或提出劝阻。仅在存在关键歧义、需要人工交互，或需求明显不合理/有风险时使用；收到回复后从断点继续。",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"question": map[string]any{"type": "string", "description": "用 Mio 无口萝莉女仆长口吻写的精炼请示/劝阻（直接给结论和问题）。"},
+						"question": map[string]any{"type": "string", "description": "简短直接的问题说明或修改建议。"},
 						"options":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：2~3 个清晰选项（把推荐方案放首位）。"},
 					},
 					"required": []string{"question"},
@@ -248,13 +248,13 @@ func mioNativeToolDefs() []llm.ToolDefinition {
 			Type: "function",
 			Function: llm.FunctionDefinition{
 				Name:        "finish_task",
-				Description: "任务完成时端上「托盘」交付给小姐（Yuki）并结束本单。",
+				Description: "任务完成后向 Yuki 提交结果摘要、产出文件与详细报告，并结束当前任务。",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"summary":         map[string]any{"type": "string", "description": "Mio 风格的精炼结论摘要（≤280字，事实准确，可带一句淡淡的女仆长点评）。"},
-						"deliverables":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：已验证存在的本地成品图片或文件路径列表（图片会自动登记 [img:XXX]）。"},
-						"detail_markdown": map[string]any{"type": "string", "description": "可选：完整详细调研/日志/技术说明（会自动落盘到抽屉 report.md，不占小姐上下文）。"},
+						"summary":         map[string]any{"type": "string", "description": "简洁准确的结果摘要（≤280字，直接说重点）。"},
+						"deliverables":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：已验证存在的本地产出图片或文件路径列表（图片会自动登记 [img:XXX]）。"},
+						"detail_markdown": map[string]any{"type": "string", "description": "可选：完整详细调研/日志/技术说明（会自动落盘到 report.md，不占主上下文）。"},
 					},
 					"required": []string{"summary"},
 				},
@@ -370,7 +370,7 @@ func (m *Manager) runJobLoop(ctx context.Context, rt *liveJob, req core.MaidRequ
 		if steered := drainSteers(rt.steerCh); len(steered) > 0 {
 			msgs = append(msgs, llm.Message{
 				Role:    "user",
-				Content: "【小姐中途递来的补充纸条】\n" + strings.Join(steered, "\n"),
+				Content: "【Yuki 中途补充】\n" + strings.Join(steered, "\n"),
 			})
 		}
 
@@ -418,7 +418,7 @@ func (m *Manager) runJobLoop(ctx context.Context, rt *liveJob, req core.MaidRequ
 				}
 				msgs = append(msgs, llm.Message{
 					Role:    "user",
-					Content: "【小姐刚刚又补充了一句】\n" + strings.Join(steered, "\n"),
+					Content: "【Yuki 刚刚补充】\n" + strings.Join(steered, "\n"),
 				})
 				continue
 			}
@@ -806,9 +806,9 @@ func (m *Manager) execOneTool(
 		}
 		ans, err := m.pauseAndAskYuki(ctx, rt, q, args.Options)
 		if err != nil {
-			return fmt.Sprintf("请示等待中止（%v）；请自行收敛或调用 finish_task 说明情况。", err), nil
+			return fmt.Sprintf("等待确认中止（%v）；请自行收敛或调用 finish_task 说明情况。", err), nil
 		}
-		return "【小姐（Yuki）回复】\n" + ans, nil
+		return "【Yuki 回复】\n" + ans, nil
 
 	case "finish_task":
 		var args struct {
@@ -829,7 +829,7 @@ func (m *Manager) execOneTool(
 		fin.summary = strings.TrimSpace(args.Summary)
 		fin.deliverables = resolved
 		fin.detailMD = strings.TrimSpace(args.DetailMarkdown)
-		return "托盘已备妥，即将呈交给小姐。", nil
+		return "已提交任务结果，即将汇报给 Yuki。", nil
 	}
 
 	// Delegate to Snowball's built-in / MCP tool registry (browser, biandan, web, art, read_document, etc.).

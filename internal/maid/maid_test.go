@@ -258,7 +258,7 @@ func (s *scriptedMioLLM) Chat(ctx context.Context, req llm.ChatRequest) (llm.Cha
 	switch step {
 	case 1:
 		args, _ := json.Marshal(map[string]any{
-			"question": "……小姐，要导出 PNG 还是 SVG？",
+			"question": "……要导出 PNG 还是 SVG？",
 			"options":  []string{"PNG（推荐）", "SVG"},
 		})
 		return llm.ChatResponse{
@@ -267,7 +267,7 @@ func (s *scriptedMioLLM) Chat(ctx context.Context, req llm.ChatRequest) (llm.Cha
 		}, nil
 	case 2:
 		args, _ := json.Marshal(map[string]any{
-			"summary":         "……做好了。按小姐要的 PNG 导出了。",
+			"summary":         "做好了，已导出 PNG。",
 			"deliverables":    []string{deliverImg},
 			"detail_markdown": "# 详单\n已通过校验。",
 		})
@@ -350,7 +350,7 @@ func TestMioAskReplyTrayKVCacheAndSilentStop(t *testing.T) {
 	}
 
 	// Layer-2 status bar should show waiting_input question.
-	if sum := mgr.ActiveSummary("qq:group:999", time.Now()); !strings.Contains(sum, "等你拍板") {
+	if sum := mgr.ActiveSummary("qq:group:999", time.Now()); !strings.Contains(sum, "等待确认") {
 		t.Fatalf("expected waiting_input in ActiveSummary, got: %s", sum)
 	}
 

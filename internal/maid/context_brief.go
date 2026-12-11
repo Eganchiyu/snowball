@@ -39,16 +39,16 @@ func BuildContextBrief(
 	b.WriteString(fmt.Sprintf("【任务简报 | 时间：%s | 来源频道：%s】\n", time.Now().In(loc).Format("2006-01-02 15:04 Mon"), req.Channel))
 	b.WriteString(fmt.Sprintf("- 发起者上下文：%s (is_master=%v)\n", displayActor(req.ActorName, req.ActorID), req.IsMaster))
 	b.WriteString(fmt.Sprintf("- 默认工作目录：%s\n", workDir))
-	b.WriteString(fmt.Sprintf("- 本单产物目录（托盘/临时文件/日志建议放这里）：%s\n", jobDir))
+	b.WriteString(fmt.Sprintf("- 本单产物目录（产出/临时文件/日志建议放这里）：%s\n", jobDir))
 
-	b.WriteString("\n## 小姐（Yuki）的吩咐\n")
+	b.WriteString("\n## Yuki 的任务说明\n")
 	b.WriteString(strings.TrimSpace(req.Goal) + "\n")
 	if strings.TrimSpace(req.Context) != "" {
-		b.WriteString("\n### 小姐补充说明\n")
+		b.WriteString("\n### 补充说明\n")
 		b.WriteString(strings.TrimSpace(req.Context) + "\n")
 	}
 	if len(req.RecentNotes) > 0 {
-		b.WriteString("\n### 小姐刚做过的动作\n")
+		b.WriteString("\n### 本轮已执行动作\n")
 		for _, n := range req.RecentNotes {
 			b.WriteString("- " + strings.TrimSpace(n) + "\n")
 		}
@@ -98,7 +98,7 @@ func BuildContextBrief(
 					who = h.ActorID
 				}
 				if h.Role == "assistant" {
-					who = eng.Config.Name + "(小姐)"
+					who = eng.Config.Name
 				} else if eng.Config.IsMasterID(h.ActorID) {
 					who += "(主人)"
 				}
@@ -155,10 +155,10 @@ func BuildContextBrief(
 			seedBits = append(seedBits, "### 主人档案\n"+masterDoc)
 		}
 		if ongoing := eng.Seed.ReadOngoing(); ongoing != "" {
-			seedBits = append(seedBits, "### 小姐近期挂念 (ongoing.md)\n"+ongoing)
+			seedBits = append(seedBits, "### 近期进行中事项 (ongoing.md)\n"+ongoing)
 		}
 		if len(seedBits) > 0 {
-			b.WriteString("\n## 小姐记忆柜摘要（只读参考）\n")
+			b.WriteString("\n## Yuki 记忆参考（只读）\n")
 			b.WriteString(strings.Join(seedBits, "\n\n") + "\n")
 		}
 	}

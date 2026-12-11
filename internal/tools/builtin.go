@@ -706,14 +706,14 @@ func (*maidDispatchTool) Definition() llm.ToolDefinition {
 		Type: "function",
 		Function: llm.FunctionDefinition{
 			Name:        "maid_dispatch",
-			Description: "吩咐女仆长 Mio 在后台异步干电脑重活（持久终端、写改代码、跑脚本、多源调研、处理文件、操控浏览器等，不阻塞当前聊天；系统会自动把近期对话、原图和记忆同步给她，不用手抄前情）。",
+			Description: "把耗时或需要操作电脑的后台任务交给 Mio 并行异步执行（持久终端、改代码、跑脚本、多源调研、处理文件、操作浏览器等，不阻塞聊天；系统会自动同步近期对话与图片，不必手抄前情）。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"goal":        map[string]any{"type": "string", "description": "给 Mio 的任务目标（自然说清要做什么即可）。"},
+					"goal":        map[string]any{"type": "string", "description": "给 Mio 的任务目标。"},
 					"context":     map[string]any{"type": "string", "description": "可选：额外强调的细节、验收标准或偏好。"},
-					"workdir":     map[string]any{"type": "string", "description": "可选：目标项目或工作目录路径（如 /home/asumi/snowball；留空则自动使用独立任务目录）。"},
-					"tool_groups": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：预先替 Mio 挂载的扩展工具组名（如 [\"browser\"]、[\"biandan\"]、[\"art\"]）。"},
+					"workdir":     map[string]any{"type": "string", "description": "可选：目标项目或工作目录路径（如 /home/asumi/snowball；留空则使用独立任务目录）。"},
+					"tool_groups": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：预先挂载的扩展工具组名（如 [\"browser\"]、[\"biandan\"]、[\"art\"]）。"},
 				},
 				"required": []string{"goal"},
 			},
@@ -723,7 +723,7 @@ func (*maidDispatchTool) Definition() llm.ToolDefinition {
 
 func (*maidDispatchTool) Execute(_ context.Context, tc *core.TurnContext, rawArgs json.RawMessage) core.ToolResult {
 	if tc.Engine.Maid == nil {
-		return core.ToolResult{Output: "女仆长执行器未启用。", IsError: true}
+		return core.ToolResult{Output: "后台任务执行器未启用。", IsError: true}
 	}
 	var args struct {
 		Goal       string   `json:"goal"`
@@ -747,15 +747,15 @@ func (*maidDispatchTool) Execute(_ context.Context, tc *core.TurnContext, rawArg
 		RecentNotes:  append([]string(nil), tc.ToolFoldNotes...),
 	})
 	if err != nil {
-		return core.ToolResult{Output: "派单失败: " + err.Error(), IsError: true}
+		return core.ToolResult{Output: "派发失败: " + err.Error(), IsError: true}
 	}
 	maidName := tc.Engine.Config.Maid.Name
 	if strings.TrimSpace(maidName) == "" {
 		maidName = "Mio"
 	}
-	tc.ToolFoldNotes = append(tc.ToolFoldNotes, fmt.Sprintf("[已吩咐女仆长 %s #%d 处理：%s]", maidName, task.Seq, args.Goal))
+	tc.ToolFoldNotes = append(tc.ToolFoldNotes, fmt.Sprintf("[已交给 %s #%d 处理：%s]", maidName, task.Seq, args.Goal))
 	return core.ToolResult{
-		Output: fmt.Sprintf("已交给女仆长 %s（#%d），已同步现场语境与图片；后台异步执行中，做好会自动端托盘汇报，有疑问会敲门请示。", maidName, task.Seq),
+		Output: fmt.Sprintf("已交给 %s（#%d），已同步现场语境；后台异步执行中，完成后会自动汇报，有疑问会暂停询问。", maidName, task.Seq),
 	}
 }
 
@@ -768,13 +768,13 @@ func (*maidReplyTool) Definition() llm.ToolDefinition {
 		Type: "function",
 		Function: llm.FunctionDefinition{
 			Name:        "maid_reply",
-			Description: "给女仆长 Mio 递话：用来回答她的敲门请示（唤醒挂起任务无缝续跑），或在任务进行中半路加塞、补充细节、调整要求（无需杀掉重来）。",
+			Description: "回复 Mio 的暂停询问（唤醒任务从断点继续），或在任务运行中途补充细节、调整要求（无需中止重来）。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"task_id": map[string]any{"type": "integer", "description": "可选：任务编号（如 1、2；留空自动匹配当前等拍板或最新在跑任务）。"},
+					"task_id": map[string]any{"type": "integer", "description": "可选：任务编号（如 1、2；留空自动匹配当前待确认或最新在跑任务）。"},
 					"keyword": map[string]any{"type": "string", "description": "可选：按任务关键词匹配。"},
-					"message": map[string]any{"type": "string", "description": "要转达给 Mio 的拍板决定、补充要求或回应。"},
+					"message": map[string]any{"type": "string", "description": "要转达给 Mio 的确认答复或补充要求。"},
 				},
 				"required": []string{"message"},
 			},
@@ -784,7 +784,7 @@ func (*maidReplyTool) Definition() llm.ToolDefinition {
 
 func (*maidReplyTool) Execute(_ context.Context, tc *core.TurnContext, rawArgs json.RawMessage) core.ToolResult {
 	if tc.Engine.Maid == nil {
-		return core.ToolResult{Output: "女仆长执行器未启用。", IsError: true}
+		return core.ToolResult{Output: "后台任务执行器未启用。", IsError: true}
 	}
 	var args struct {
 		TaskID  int    `json:"task_id"`
@@ -796,12 +796,12 @@ func (*maidReplyTool) Execute(_ context.Context, tc *core.TurnContext, rawArgs j
 	}
 	view, err := tc.Engine.Maid.Reply(tc.Channel, args.TaskID, args.Keyword, args.Message)
 	if err != nil {
-		return core.ToolResult{Output: "递话失败: " + err.Error(), IsError: true}
+		return core.ToolResult{Output: "发送失败: " + err.Error(), IsError: true}
 	}
 	if view.Status == "waiting_input" {
-		return core.ToolResult{Output: fmt.Sprintf("已回复 #%d，Mio 已唤醒并从断点继续执行。", view.Seq)}
+		return core.ToolResult{Output: fmt.Sprintf("已回复 #%d，任务已从断点继续执行。", view.Seq)}
 	}
-	return core.ToolResult{Output: fmt.Sprintf("已把补充纸条塞给正在干活的 #%d，她下一步就会看到。", view.Seq)}
+	return core.ToolResult{Output: fmt.Sprintf("已把补充信息发给正在执行的 #%d，下一步即可生效。", view.Seq)}
 }
 
 type maidControlTool struct{}
@@ -813,7 +813,7 @@ func (*maidControlTool) Definition() llm.ToolDefinition {
 		Type: "function",
 		Function: llm.FunctionDefinition{
 			Name:        "maid_control",
-			Description: "管理女仆长 Mio 的任务：peek 看实时进度与步数、detail 翻开已完成任务的托盘详单抽屉、stop 强制叫停并终止终端进程树（叫停后不汇报）。",
+			Description: "管理 Mio 的后台任务：peek 查看实时进度与步数、detail 读取已完成任务的完整报告、stop 强制叫停并终止终端进程组（叫停后不汇报）。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -829,7 +829,7 @@ func (*maidControlTool) Definition() llm.ToolDefinition {
 
 func (*maidControlTool) Execute(_ context.Context, tc *core.TurnContext, rawArgs json.RawMessage) core.ToolResult {
 	if tc.Engine.Maid == nil {
-		return core.ToolResult{Output: "女仆长执行器未启用。", IsError: true}
+		return core.ToolResult{Output: "后台任务执行器未启用。", IsError: true}
 	}
 	var args struct {
 		Action  string `json:"action"`

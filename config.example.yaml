@@ -70,7 +70,7 @@ jargon:
   max_inject: 6
   max_inject_chars: 450
 
-# 深度融合女仆长 Mio（无口萝莉女仆长：持久 PTY 终端、精准代码文件、双层记忆、语境秒懂、请示/加塞与输入保护）
+# 深度融合后台助手 Mio（持久 PTY 终端、精准代码文件、双层记忆、语境同步、暂停确认与输入保护）
 maid:
   enabled: true
   name: "Mio"

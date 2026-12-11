@@ -81,7 +81,7 @@ func ReadFileSafely(rawPath, baseDir string, startLine, endLine int, allowVision
 		meta := fmt.Sprintf("[图片文件: %s | 格式=%s | 尺寸=%s | 大小=%.1f KB]", abs, probe.Mime, dim, float64(probe.Size)/1024.0)
 		if !allowVision {
 			return ReadFileResult{
-				Text: meta + "\n（当前线路不支持原生视觉，已拦截图片字节流以防输入膨胀；如需分析请用 python 脚本读取或告知小姐。）",
+				Text: meta + "\n（当前线路不支持原生视觉，已拦截图片字节流以防输入膨胀；如需分析请用 python 脚本读取或告知 Yuki。）",
 			}
 		}
 		if probe.Size > 15*1024*1024 {

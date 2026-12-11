@@ -104,3 +104,4 @@
   - 主脑 Yuki 升级为 3 工具（`maid_dispatch`/`maid_reply`/`maid_control`），支持 `ask_yuki` 挂起请示/淡淡劝阻、运行中半路加塞 Steer、结构化托盘交付（自动登记 `[img:XXX]` + `report.md` 抽屉）与进程组 `SIGKILL` 静默叫停。
   - 验证与上线：`go vet ./...` 0 警告，`internal/maid` / `internal/core` / `internal/memory` / `internal/llm` 定向单测全部通过（0.8s），`CGO_ENABLED=0` 静态单文件 `bin/snowball`（15 MB）编译并在 `config.yaml` 启用 Mio（`provider_name: deepseek`、`deepseek-chat`），平滑重启上线，日志确认 `[MAID] initialized name=Mio provider=deepseek(deepseek-chat)` 与 `/health` 正常。
   - 线上实测复盘与快速热修：Mio 15 步全套自检（`45.7s`，`tok=317496`，**DeepSeek 缓存命中 `305536 / 96%`**）成功验证全工具链并揪出沙箱启动残留坏证书环境变量（`CURL_CA_BUNDLE`/`SSL_CERT_FILE` 等指向失效 `/tmp/proxy_cert_*.pem`）；随即在 `internal/maid/shell.go` 新增 `sanitizeHostEnv` 自动清理失效 CA 变量、在 `internal/maid/context_brief.go` 改为仅在显式引用或当轮触发时才首轮挂载视觉图片，重新静态编译并以彻底清理环境变量的方式平滑重启上线。
+  - 提示词去中二化：清理 Yuki 与 Mio 两侧所有「女仆长 / 托盘 / 宅邸 / 敲门 / 老爷 / 抽屉 / 吐槽引导」等过重舞台剧措辞，统一为清爽中性的后台任务文案与自然简洁的无口 Mio 人设（`seed/maid/PERSONA.md`），定向测试通过并重新编译重启生效。
