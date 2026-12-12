@@ -105,3 +105,22 @@
   - 验证与上线：`go vet ./...` 0 警告，`internal/maid` / `internal/core` / `internal/memory` / `internal/llm` 定向单测全部通过（0.8s），`CGO_ENABLED=0` 静态单文件 `bin/snowball`（15 MB）编译并在 `config.yaml` 启用 Mio（`provider_name: deepseek`、`deepseek-chat`），平滑重启上线，日志确认 `[MAID] initialized name=Mio provider=deepseek(deepseek-chat)` 与 `/health` 正常。
   - 线上实测复盘与快速热修：Mio 15 步全套自检（`45.7s`，`tok=317496`，**DeepSeek 缓存命中 `305536 / 96%`**）成功验证全工具链并揪出沙箱启动残留坏证书环境变量（`CURL_CA_BUNDLE`/`SSL_CERT_FILE` 等指向失效 `/tmp/proxy_cert_*.pem`）；随即在 `internal/maid/shell.go` 新增 `sanitizeHostEnv` 自动清理失效 CA 变量、在 `internal/maid/context_brief.go` 改为仅在显式引用或当轮触发时才首轮挂载视觉图片，重新静态编译并以彻底清理环境变量的方式平滑重启上线。
   - 提示词去中二化：清理 Yuki 与 Mio 两侧所有「女仆长 / 托盘 / 宅邸 / 敲门 / 老爷 / 抽屉 / 吐槽引导」等过重舞台剧措辞，统一为清爽中性的后台任务文案与自然简洁的无口 Mio 人设（`seed/maid/PERSONA.md`），定向测试通过并重新编译重启生效。
+- 2026-12-11 23:55：排查 `1057020972` 群 12-11 晚安海报漏发：23:31 定时触发后 Yuki 已完成配图 `yuki_art_20261211_153201_4093034999.png`，但 23:32:01 收到 `art_done` 回调轮未调用 `render_diary_poster` 且空返；已通过本地 webhook（`127.0.0.1:18782/event`，预加载 `poster` 并附带已画配图路径）移交 Yuki 自行补发，23:54:55 成功生成并发送 `poster_1057020972_2026-12-11.png`。
+
+## 2026-12-12
+- **空响应静默重试 + 空回复彩蛋落地并上线**：在 `internal/core/engine.go` 区分模型主动 `[SILENT]` 与端口真·空响应（`Content=="" && len(ToolCalls)==0`）；真·空响应先原样静默重试 1 次（保 KV Cache、不耗业务步数），若仍为空且本轮允许出站未发言，则发送空回复彩蛋（优先实时读取 `seed/assets/empty_reply.{png,jpg,jpeg,gif,webp}` 经 `OutboundMessage.StickerFiles` 以 QQ `sub_type=1` 表情包发出，缺失时回退短文案），不污染聊天历史与日记，并在 `[TURN] ok` 日志记录 `empty_retries` / `empty_egg`。`internal/core` 与 `internal/channel/napcat` 定向单测全过，已重新静态编译 `bin/snowball` 并重启上线。
+
+## 2026-12-12 首选模型切到 OpenAI gpt-6.3-astra（/v1/responses 协议）
+- 新 key 探测：`gpt-6.3-astra` 存在；该代模型（6.3/6.2-astra、6-luna、6.1-terra、5.6-sol）在 `/v1/chat/completions` 上**禁用函数工具**，且不收 `max_tokens`；`gpt-5.5` 不收 `temperature≠1`。只有 `/v1/responses` 能带工具。
+- 新增 `internal/llm/responses.go`（payload 映射 + SSE 解析 + usage 映射）与 `internal/llm/responses_test.go`；`client.go` 按 `provider.api: responses` 分流；`config.ProviderConfig` 新增 `api` 字段与 `UsesResponsesAPI()`。responses 线路**不转发 temperature**（模型拒绝）。
+- `config.yaml` 首位 provider 改为 `openai / gpt-6.3-astra / api: responses`，`rua`、`deepseek` 保留为降级备选；`config.example.yaml` 补注释示例。
+- 单次真实调用验证（`openai(gpt-6.3-astra)`，1 次 2.4s，工具解析正常），重启后日志 `provider=openai(gpt-6.3-astra)`，health ok。提交 `cb91ad8`。
+- 待观察：`llm.max_tokens=1024` 是输出上限，推理模型的 reasoning tokens 也计入其中，长前缀下回复可能被截断；必要时上调或给 provider 指定 `thinking_effort`。
+- 按机主确认：`llm.max_tokens` 1024→2048（给 reasoning tokens 留余量），`thinking_effort` 保持默认 medium（未下发 reasoning 参数），已再次重启（pid 145076），health ok。
+- 机主再调：`llm.max_tokens` 2048→4096（未做测试），重启完成 pid 145195。
+
+## 2026-12-12 日记召回对齐原版 Yuki：来源标注 + 6:2 软比例
+- 机主反馈「Yuki 在别的群知道我其他群的消息」：查日志确认 818038143 群 13:11:52 复盘「额头画乌龟」来自 1057 群日记的 Layer 2 召回。对照 `/home/asumi/Yuki`：`modules/memory/rag.py` 的 `search_diaries` docstring 明写「取消按群聊硬过滤，对当前群聊和当前发言者做重排加权」，Snowball `scoreEntry` 的 0.15/0.05/0.15/0.50/0.30/180d/0.55 常数与之一致，故跨群召回本身是原版设定。
+- 真正差异：原版**主动** `search_diary`（`core/maid/maid_tools.py`）有 6:2 软比例抽样 + `[本群]`/`[群:xxx]` 来源标注，Snowball 两者都缺，模型因此把外群往事讲成本群现场。
+- 已改：`memory.Seed.GroupName` 解析 `memory/groups/<gid>.md` 标题；`core.Engine.RecallOriginTag` 输出 `[本群]/[本对话]/[群:<名>]/[未标注]`，Layer 2 尾注与 `search_diary` 结果都带标签，尾注头部提示「[群:…] 是别的群的事，别当当前对话情节」；`search_diary` 改为 48+ 候选、本群:别的群 ≈ 3:1 软比例 + 空位互补，输出含各组条数抬头。
+- 定向单测 `./internal/memory ./internal/core` 通过，`bin/snowball` 重新静态编译，提交 `ab368f0`；13:18 平滑重启上线（pid 151326），`/health` ok、`napcat ws connected`、diaries=7251、provider=`openai(gpt-6.3-astra)`。
