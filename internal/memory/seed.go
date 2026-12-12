@@ -78,6 +78,33 @@ func (s *Seed) ReadGroupMemory(groupID string) string {
 	return strings.TrimSpace(string(b))
 }
 
+// GroupName reads the human-readable group title from memory/groups/<gid>.md,
+// whose first line is "# 群档案：<名> (<gid>)". Placeholder titles that only repeat
+// the numeric id are reported as empty so callers can fall back to the raw group id.
+func (s *Seed) GroupName(groupID string) string {
+	gid := strings.TrimSpace(groupID)
+	if gid == "" {
+		return ""
+	}
+	b, err := os.ReadFile(filepath.Join(s.Dir, "memory", "groups", gid+".md"))
+	if err != nil {
+		return ""
+	}
+	line := strings.TrimSpace(strings.SplitN(string(b), "\n", 2)[0])
+	const prefix = "# 群档案："
+	if !strings.HasPrefix(line, prefix) {
+		return ""
+	}
+	name := strings.TrimSpace(strings.TrimPrefix(line, prefix))
+	if i := strings.LastIndex(name, " ("); i > 0 {
+		name = strings.TrimSpace(name[:i])
+	}
+	if name == "" || name == "QQ群 "+gid {
+		return ""
+	}
+	return name
+}
+
 // ReadOngoing reads memory/ongoing.md.
 func (s *Seed) ReadOngoing() string {
 	b, err := os.ReadFile(filepath.Join(s.Dir, "memory", "ongoing.md"))

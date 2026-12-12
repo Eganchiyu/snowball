@@ -117,14 +117,14 @@ func (e *Engine) BuildEpochMessages(
 	tail.WriteString(fmt.Sprintf("[当前时间: %s | 通道: %s]", now.In(loc).Format("2006-01-02 15:04 Mon"), channel))
 
 	if len(recalled) > 0 {
-		tail.WriteString("\n\n【潜意识闪回（相关往事日记，自然融入记忆即可，勿生硬复述）】")
+		tail.WriteString("\n\n【潜意识闪回（相关往事日记，自然融入记忆即可，勿生硬复述；标 [群:…] 的是别的群发生过的事，不要当成当前对话里刚发生的情节）】")
 		for _, h := range recalled {
 			prefix := ""
 			if h.Entry.Title != "" {
 				prefix = fmt.Sprintf("《%s》", h.Entry.Title)
 			}
 			body := strings.ReplaceAll(strings.TrimSpace(h.Entry.Content), "\n", " ")
-			tail.WriteString(fmt.Sprintf("\n- %s%s", prefix, body))
+			tail.WriteString(fmt.Sprintf("\n- %s %s%s", e.RecallOriginTag(channel, h.Entry.ChatID), prefix, body))
 		}
 	}
 
@@ -291,6 +291,38 @@ func extractGroupID(channel string) (string, bool) {
 		return strings.TrimPrefix(channel, "qq:group:"), true
 	}
 	return "", false
+}
+
+// ChatIDForChannel returns the diary chat_id used for a channel (group id for groups, channel otherwise).
+func ChatIDForChannel(channel string) string {
+	if gid, ok := extractGroupID(channel); ok {
+		return gid
+	}
+	return channel
+}
+
+// RecallOriginTag labels where a recalled diary happened, mirroring Yuki's [本群]/[群:xxx] tags so the
+// model never presents another group's memory as something that just happened in the current chat.
+func (e *Engine) RecallOriginTag(channel, docChatID string) string {
+	localTag := "[本对话]"
+	if _, isGroup := extractGroupID(channel); isGroup {
+		localTag = "[本群]"
+	}
+	docID := strings.TrimPrefix(strings.TrimSpace(docChatID), "qq:group:")
+	if docID == "" || docID == "manual_record" {
+		return "[未标注]"
+	}
+	if docID == ChatIDForChannel(channel) {
+		return localTag
+	}
+	name := ""
+	if e != nil && e.Seed != nil {
+		name = e.Seed.GroupName(docID)
+	}
+	if name == "" {
+		name = docID
+	}
+	return "[群:" + name + "]"
 }
 
 func formatByteSize(n int64) string {

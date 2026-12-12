@@ -272,6 +272,19 @@ func (*sendMasterPrivateTool) Execute(ctx context.Context, tc *core.TurnContext,
 	return core.ToolResult{Output: "已私聊发送给主人哥哥～"}
 }
 
+// Diary recall soft ratio (mirrors Yuki's DIARY_LOCAL_QUOTA / DIARY_OTHER_QUOTA).
+const (
+	diaryLocalQuota = 6
+	diaryOtherQuota = 2
+)
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
 type searchDiaryTool struct{}
 
 func (*searchDiaryTool) ConcurrentSafe() bool { return true }
@@ -281,7 +294,7 @@ func (*searchDiaryTool) Definition() llm.ToolDefinition {
 		Type: "function",
 		Function: llm.FunctionDefinition{
 			Name:        "search_diary",
-			Description: "主动检索 Yuki 过去的全部日记（语义+关键词双池），用于回忆更久远或具体的往事。",
+			Description: "主动检索 Yuki 过去的全部日记（语义+关键词双池），用于回忆更久远或具体的往事。返回结果带来源标注：[本群]/[本对话] 是本频道的事，[群:xxx] 是别的群发生过的事。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -305,9 +318,15 @@ func (*searchDiaryTool) Execute(ctx context.Context, tc *core.TurnContext, rawAr
 	if args.Limit <= 0 || args.Limit > 10 {
 		args.Limit = 5
 	}
+	// Fetch a wider candidate set so the soft-ratio sampler can favour this conversation
+	// (本群 6 : 别的群 2, like Yuki) instead of handing back raw global top-K.
+	fetchLimit := args.Limit * 8
+	if fetchLimit < 48 {
+		fetchLimit = 48
+	}
 	hits, err := tc.Engine.Store.SearchDiaries(ctx, args.Query, memory.SearchOptions{
 		ChatID: tc.Channel,
-		Limit:  args.Limit,
+		Limit:  fetchLimit,
 	})
 	if err != nil {
 		return core.ToolResult{Output: "检索失败: " + err.Error(), IsError: true}
@@ -315,13 +334,67 @@ func (*searchDiaryTool) Execute(ctx context.Context, tc *core.TurnContext, rawAr
 	if len(hits) == 0 {
 		return core.ToolResult{Output: "没有找到相关日记。"}
 	}
+	var local, other []memory.SearchHit
+	for _, h := range hits {
+		tag := tc.Engine.RecallOriginTag(tc.Channel, h.Entry.ChatID)
+		if tag == "[本群]" || tag == "[本对话]" {
+			local = append(local, h)
+			continue
+		}
+		other = append(other, h)
+	}
+	localCap := (args.Limit*3 + 3) / 4 // ≈75% of the requested slots, mirrors Yuki's 6:2 soft ratio
+	if localCap > diaryLocalQuota {
+		localCap = diaryLocalQuota
+	}
+	if localCap < 0 {
+		localCap = 0
+	}
+	otherCap := args.Limit - localCap
+	if otherCap > diaryOtherQuota {
+		otherCap = diaryOtherQuota
+	}
+	pickedLocal := local[:minInt(len(local), localCap)]
+	pickedOther := other[:minInt(len(other), otherCap)]
+	// Soft top-up: leftover slots go to whoever still has records.
+	leftover := args.Limit - len(pickedLocal) - len(pickedOther)
+	if leftover > 0 {
+		if extra := minInt(len(local)-len(pickedLocal), leftover); extra > 0 {
+			pickedLocal = local[:len(pickedLocal)+extra]
+			leftover -= extra
+		}
+	}
+	if leftover > 0 {
+		if extra := minInt(len(other)-len(pickedOther), leftover); extra > 0 {
+			pickedOther = other[:len(pickedOther)+extra]
+		}
+	}
+
 	var b strings.Builder
-	for i, h := range hits {
+	switch {
+	case len(local) == 0:
+		b.WriteString(fmt.Sprintf("本群没有相关记录，以下是别的群的日记（共 %d 条候选）：\n", len(other)))
+	case len(other) == 0:
+		b.WriteString(fmt.Sprintf("成功找到 %d 条本群记录，抽取 %d 条展示：\n", len(local), len(pickedLocal)))
+	default:
+		b.WriteString(fmt.Sprintf("找到 %d 条候选（本群 %d 条 / 别的群 %d 条），抽取本群 %d 条 + 别的群 %d 条展示：\n",
+			len(hits), len(local), len(other), len(pickedLocal), len(pickedOther)))
+	}
+	idx := 0
+	writeHit := func(h memory.SearchHit) {
+		idx++
 		title := ""
 		if h.Entry.Title != "" {
 			title = fmt.Sprintf("《%s》", h.Entry.Title)
 		}
-		b.WriteString(fmt.Sprintf("%d. %s%s\n", i+1, title, strings.TrimSpace(h.Entry.Content)))
+		body := strings.ReplaceAll(strings.TrimSpace(h.Entry.Content), "\n", " ")
+		b.WriteString(fmt.Sprintf("[%d] %s %s%s\n", idx, tc.Engine.RecallOriginTag(tc.Channel, h.Entry.ChatID), title, body))
+	}
+	for _, h := range pickedLocal {
+		writeHit(h)
+	}
+	for _, h := range pickedOther {
+		writeHit(h)
 	}
 	return core.ToolResult{Output: strings.TrimSpace(b.String())}
 }
