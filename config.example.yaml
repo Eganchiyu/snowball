@@ -19,6 +19,14 @@ providers:
     api_key: "${GEMINI_API_KEY}"
     model: "gemini-2.5-flash"
     native_vision: true
+  # 需要 /v1/responses 协议的推理模型（gpt-6.x 系在 /chat/completions 上禁用函数工具）
+  # 注意：responses 线路不转发 temperature/thinking_effort 之外的采样参数
+  #- name: "openai-responses"
+  #  base_url: "https://api.openai.com/v1"
+  #  api_key: "${OPENAI_API_KEY}"
+  #  model: "gpt-6.3-astra"
+  #  api: "responses"
+  #  native_vision: true
 
 llm:
   timeout_seconds: 90

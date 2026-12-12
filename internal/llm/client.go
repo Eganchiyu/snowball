@@ -191,8 +191,6 @@ func (c *Client) callProvider(ctx context.Context, p config.ProviderConfig, req 
 	if p.BaseURL == "" || p.Model == "" {
 		return ChatResponse{}, fmt.Errorf("incomplete provider config")
 	}
-	wireMsgs := buildWireMessages(req.SystemPrompt, req.Messages, p.NativeVision)
-
 	temp := c.defaultTemp
 	if req.Temperature != nil {
 		temp = *req.Temperature
@@ -201,6 +199,12 @@ func (c *Client) callProvider(ctx context.Context, p config.ProviderConfig, req 
 	if maxTok <= 0 {
 		maxTok = c.defaultMaxTokens
 	}
+
+	if p.UsesResponsesAPI() {
+		return c.callResponses(ctx, p, req, maxTok)
+	}
+
+	wireMsgs := buildWireMessages(req.SystemPrompt, req.Messages, p.NativeVision)
 
 	body := map[string]any{
 		"model":       p.Model,
@@ -250,6 +254,43 @@ func (c *Client) callProvider(ctx context.Context, p config.ProviderConfig, req 
 		return parseSSEStream(httpResp.Body)
 	}
 	return parseJSONResponse(httpResp.Body)
+}
+
+// callResponses sends one step through the OpenAI /v1/responses protocol, which is
+// required by reasoning models that reject function tools on /chat/completions.
+func (c *Client) callResponses(ctx context.Context, p config.ProviderConfig, req ChatRequest, maxTok int) (ChatResponse, error) {
+	body := buildResponsesPayload(p, req, maxTok)
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return ChatResponse{}, err
+	}
+
+	endpoint := p.BaseURL + "/responses"
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
+	if err != nil {
+		return ChatResponse{}, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	if p.APIKey != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+p.APIKey)
+	}
+
+	httpResp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return ChatResponse{}, err
+	}
+	defer httpResp.Body.Close()
+
+	if httpResp.StatusCode != http.StatusOK {
+		errBody, _ := io.ReadAll(io.LimitReader(httpResp.Body, 1024))
+		return ChatResponse{}, fmt.Errorf("http %d: %s", httpResp.StatusCode, strings.TrimSpace(string(errBody)))
+	}
+
+	ct := strings.ToLower(httpResp.Header.Get("Content-Type"))
+	if strings.Contains(ct, "text/event-stream") {
+		return parseResponsesStream(httpResp.Body)
+	}
+	return parseResponsesJSON(httpResp.Body)
 }
 
 func buildWireMessages(systemPrompt string, msgs []Message, nativeVision bool) []Message {

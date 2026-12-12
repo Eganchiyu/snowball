@@ -68,18 +68,18 @@ type WebConfig struct {
 // ArtConfig configures native Go image generation, character reference assets, and /抽图 prompt gacha.
 type ArtConfig struct {
 	Enabled        bool     `yaml:"enabled"`
-	BaseURL        string   `yaml:"base_url"`        // OpenAI-compatible Images endpoint (e.g. https://magpieimage.sualoom.com/v1)
+	BaseURL        string   `yaml:"base_url"` // OpenAI-compatible Images endpoint (e.g. https://magpieimage.sualoom.com/v1)
 	APIKey         string   `yaml:"api_key"`
-	Model          string   `yaml:"model"`           // e.g. gptfree-pool/gpt-image-2.6-sunburst
-	TimeoutSeconds int      `yaml:"timeout_seconds"` // default 150
-	OutputDir      string   `yaml:"output_dir"`      // default ./workspace/generated
-	ZakoDir        string   `yaml:"zako_dir"`        // optional read-only path to zako prompts.db + tag_map.sqlite
-	GachaRatings   []string `yaml:"gacha_ratings"`   // default ["G", "S", "Q"] (never E)
-	ZakoShare      float64  `yaml:"zako_share"`      // default 0.90
-	Protocol       string   `yaml:"protocol"`        // auto, openai, dashscope
-	MaxConcurrent  int      `yaml:"max_concurrent"`  // default 2
-	MaxQueued      int      `yaml:"max_queued"`      // default 16
-	MaxReferences  int      `yaml:"max_references"`  // default 16 for Magpie, 4 elsewhere
+	Model          string   `yaml:"model"`            // e.g. gptfree-pool/gpt-image-2.6-sunburst
+	TimeoutSeconds int      `yaml:"timeout_seconds"`  // default 150
+	OutputDir      string   `yaml:"output_dir"`       // default ./workspace/generated
+	ZakoDir        string   `yaml:"zako_dir"`         // optional read-only path to zako prompts.db + tag_map.sqlite
+	GachaRatings   []string `yaml:"gacha_ratings"`    // default ["G", "S", "Q"] (never E)
+	ZakoShare      float64  `yaml:"zako_share"`       // default 0.90
+	Protocol       string   `yaml:"protocol"`         // auto, openai, dashscope
+	MaxConcurrent  int      `yaml:"max_concurrent"`   // default 2
+	MaxQueued      int      `yaml:"max_queued"`       // default 16
+	MaxReferences  int      `yaml:"max_references"`   // default 16 for Magpie, 4 elsewhere
 	EditImageField string   `yaml:"edit_image_field"` // auto, image, image[]
 }
 
@@ -141,6 +141,13 @@ type ProviderConfig struct {
 	Model          string `yaml:"model"`
 	NativeVision   bool   `yaml:"native_vision"`
 	ThinkingEffort string `yaml:"thinking_effort"`
+	API            string `yaml:"api"` // "" | "chat" = /chat/completions, "responses" = /responses
+}
+
+// UsesResponsesAPI reports whether this provider speaks the OpenAI /v1/responses protocol
+// instead of /chat/completions (needed by models that reject function tools on chat completions).
+func (p ProviderConfig) UsesResponsesAPI() bool {
+	return strings.EqualFold(strings.TrimSpace(p.API), "responses")
 }
 
 // LLMOptions configures timeouts, retries, and circuit-breaker recovery.
@@ -175,25 +182,25 @@ type RhythmConfig struct {
 	GroupDebounceMs          int     `yaml:"group_debounce_ms"`
 	GroupAddressedDebounceMs int     `yaml:"group_addressed_debounce_ms"`
 	PrivateDebounceMs        int     `yaml:"private_debounce_ms"`
-	MaxEnergy              float64 `yaml:"max_energy"`
-	InitialEnergy          float64 `yaml:"initial_energy"`
-	MinActiveEnergy        float64 `yaml:"min_active_energy"`
-	ReplyEnergyCost        float64 `yaml:"reply_energy_cost"`
-	EnergyRecoverPerMin    float64 `yaml:"energy_recover_per_min"`
-	ReplyThreshold         float64 `yaml:"reply_threshold"`
-	ActivitySensitivity    float64 `yaml:"activity_sensitivity"`
-	ActivityDecay          float64 `yaml:"activity_decay"`
-	SigmoidCentre          float64 `yaml:"sigmoid_centre"`
-	SigmoidAlpha           float64 `yaml:"sigmoid_alpha"`
-	ActiveWindowSeconds    int     `yaml:"active_window_seconds"`
-	PartnerWindowSeconds   int     `yaml:"partner_window_seconds"`
-	MaxPartnerFollowUps    int     `yaml:"max_partner_follow_ups"`
-	MaxUnaddressedReplies  int     `yaml:"max_unaddressed_replies"`
-	MaxBotChain            int     `yaml:"max_bot_chain"`
-	BotChainCooldownSec    int     `yaml:"bot_chain_cooldown_seconds"`
-	HushMinutes            int     `yaml:"hush_minutes"`
-	ProactivePerHour       int     `yaml:"proactive_per_hour"`
-	ProactiveMinGapSeconds int     `yaml:"proactive_min_gap_seconds"`
+	MaxEnergy                float64 `yaml:"max_energy"`
+	InitialEnergy            float64 `yaml:"initial_energy"`
+	MinActiveEnergy          float64 `yaml:"min_active_energy"`
+	ReplyEnergyCost          float64 `yaml:"reply_energy_cost"`
+	EnergyRecoverPerMin      float64 `yaml:"energy_recover_per_min"`
+	ReplyThreshold           float64 `yaml:"reply_threshold"`
+	ActivitySensitivity      float64 `yaml:"activity_sensitivity"`
+	ActivityDecay            float64 `yaml:"activity_decay"`
+	SigmoidCentre            float64 `yaml:"sigmoid_centre"`
+	SigmoidAlpha             float64 `yaml:"sigmoid_alpha"`
+	ActiveWindowSeconds      int     `yaml:"active_window_seconds"`
+	PartnerWindowSeconds     int     `yaml:"partner_window_seconds"`
+	MaxPartnerFollowUps      int     `yaml:"max_partner_follow_ups"`
+	MaxUnaddressedReplies    int     `yaml:"max_unaddressed_replies"`
+	MaxBotChain              int     `yaml:"max_bot_chain"`
+	BotChainCooldownSec      int     `yaml:"bot_chain_cooldown_seconds"`
+	HushMinutes              int     `yaml:"hush_minutes"`
+	ProactivePerHour         int     `yaml:"proactive_per_hour"`
+	ProactiveMinGapSeconds   int     `yaml:"proactive_min_gap_seconds"`
 }
 
 // JargonConfig controls zero-LLM group jargon hint injection and optional background mining.
