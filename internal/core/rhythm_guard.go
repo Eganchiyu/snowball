@@ -14,6 +14,18 @@ var hushPhrases = []string{
 	"别吵", "安静点", "安静一点", "安静会", "闭嘴", "别说话", "少说两句", "别插话", "别刷屏", "shut up",
 }
 
+// These scales intentionally match Yuki's original brain.py/engine_decision.py.
+const (
+	activityCeiling     = 10.0
+	activityReference   = 5.0
+	activityDecayPeriod = 10.0 // minutes
+	ragHormoneGain      = 80.0
+	hormoneRetention    = 0.60
+	followDesireMax     = 80.0
+	iceBreakDesireMax   = 60.0
+	energyScale         = 100.0
+)
+
 // GuardDecision represents the outcome of Snowball's RhythmGuard evaluation.
 type GuardDecision int
 
@@ -199,7 +211,7 @@ func (g *RhythmGuard) advanceOrganicLocked(st *groupRhythm, now time.Time, boost
 	} else if dtMin := now.Sub(st.lastUpdateAt).Minutes(); dtMin > 0 {
 		st.energy = math.Min(g.cfg.MaxEnergy, st.energy+dtMin*g.cfg.EnergyRecoverPerMin)
 		if st.activity > 0 {
-			st.activity *= math.Pow(g.cfg.ActivityDecay, dtMin/10.0)
+			st.activity *= math.Pow(g.cfg.ActivityDecay, dtMin/activityDecayPeriod)
 			if st.activity < 0.1 {
 				st.activity = 0
 			}
@@ -207,13 +219,29 @@ func (g *RhythmGuard) advanceOrganicLocked(st *groupRhythm, now time.Time, boost
 		st.lastUpdateAt = now
 	}
 	if boostActivity {
-		st.activity += (10.0 - st.activity) * g.cfg.ActivitySensitivity
+		st.activity = saturatingActivity(st.activity, g.cfg.ActivitySensitivity)
 	}
-	recent := math.Min(st.activity/5.0, 1.0)
-	followDesire := recent * 80.0 * (st.energy / 100.0)
-	iceBreakDesire := (1.0 - recent) * 60.0 * math.Max(0, (st.energy-60.0)/40.0)
+	recent := math.Min(st.activity/activityReference, 1.0)
+	followDesire := recent * followDesireMax * (st.energy / energyScale)
+	iceBreakDesire := (1.0 - recent) * iceBreakDesireMax * math.Max(0, (st.energy-60.0)/40.0)
 	totalDesire := math.Max(followDesire, iceBreakDesire) * g.smoothTimeWeight(now)
 	st.desire = 100.0 / (1.0 + math.Exp(-g.cfg.SigmoidAlpha*(totalDesire-g.cfg.SigmoidCentre)))
+}
+
+func saturatingActivity(current, sensitivity float64) float64 {
+	if current < 0 {
+		current = 0
+	}
+	if current > activityCeiling {
+		current = activityCeiling
+	}
+	if sensitivity < 0 {
+		sensitivity = 0
+	}
+	if sensitivity > 1 {
+		sensitivity = 1
+	}
+	return current + (activityCeiling-current)*sensitivity
 }
 
 // Evaluate decides whether an incoming batch should wake the main LLM or stay stored silently.
@@ -286,7 +314,7 @@ func (g *RhythmGuard) Evaluate(channel string, batch []Event, ragInterest float6
 
 	// Update Yuki's TopicHormone using average diary semantic relevance (ragInterest 0..1).
 	clampedInterest := math.Max(0, math.Min(1, ragInterest))
-	st.topicHormone = math.Min(100, st.topicHormone*0.60+clampedInterest*80.0)
+	st.topicHormone = math.Min(100, st.topicHormone*hormoneRetention+clampedInterest*ragHormoneGain)
 
 	base := GuardEval{
 		BotOnly: botOnly,

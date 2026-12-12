@@ -1,0 +1,12 @@
+[Unit]
+Description=Start NapCat if the system instance has exited
+
+[Service]
+Type=exec
+WorkingDirectory=%h
+ExecCondition=/bin/sh -c 'case "$(systemctl --system show nc_3580583831.service -p ActiveState --value)" in inactive|failed) exit 0;; *) exit 1;; esac'
+ExecCondition=/bin/sh -c '! /usr/bin/pgrep -u %u -f "^%h/Napcat/opt/QQ/qq( |$)"'
+ExecCondition=/usr/bin/python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",3001))'
+ExecStart=/usr/bin/xvfb-run -a %h/Napcat/opt/QQ/qq --no-sandbox -q 3580583831
+StandardOutput=append:%h/Napcat/log/napcat_3580583831.log
+StandardError=inherit

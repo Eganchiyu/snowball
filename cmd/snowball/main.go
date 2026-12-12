@@ -151,6 +151,9 @@ func (c *cliSender) Send(_ context.Context, msg core.OutboundMessage) error {
 	if msg.Meme != "" {
 		fmt.Printf("%s: [表情包:%s]\n", c.name, msg.Meme)
 	}
+	for _, sp := range msg.StickerFiles {
+		fmt.Printf("%s: [表情包文件:%s]\n", c.name, sp)
+	}
 	return nil
 }
 

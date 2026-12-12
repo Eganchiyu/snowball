@@ -3,6 +3,8 @@ package core_test
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -359,4 +361,128 @@ func TestSendMessageContinueTurn(t *testing.T) {
 	if len(mockLLM.requests) != 2 || len(rep.SentBubbles) != 2 {
 		t.Fatalf("expected 2 steps and 2 bubbles with continue_turn, got reqs=%d sent=%+v", len(mockLLM.requests), rep.SentBubbles)
 	}
+}
+
+func TestEmptyResponseRetriesOnceAndRecovers(t *testing.T) {
+	dir := t.TempDir()
+	seed, err := memory.OpenSeed(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := memory.OpenStore(dir, memory.NoopEmbedder{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	sender := &recordedSender{}
+	mockLLM := &scriptedLLM{
+		handler: func(idx int, _ llm.ChatRequest) llm.ChatResponse {
+			if idx == 0 {
+				return llm.ChatResponse{}
+			}
+			return llm.ChatResponse{
+				ToolCalls: []llm.ToolCall{{
+					ID:        "c1",
+					Name:      "send_message",
+					Arguments: json.RawMessage(`{"text":"差点卡壳，好在接回来啦～"}`),
+				}},
+			}
+		},
+	}
+
+	eng := core.NewEngine(config.Default(), seed, st, nil, mockLLM, sender)
+	tools.RegisterBuiltin(eng)
+
+	rep, err := eng.ProcessTurn(context.Background(), []core.Event{{
+		ID: "u-empty-retry", Source: "qq", Kind: "message", Channel: "qq:group:1057020972",
+		Actor: core.Actor{ID: "1", Name: "群友"}, Content: "在吗", AddressedToSelf: true, Timestamp: time.Now().UTC(),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mockLLM.requests) != 2 || rep.EmptyRetries != 1 || rep.EmptyEggSent != "" {
+		t.Fatalf("expected 1 empty retry and clean recovery, got calls=%d rep=%+v", len(mockLLM.requests), rep)
+	}
+	if len(rep.SentBubbles) != 1 || rep.SentBubbles[0] != "差点卡壳，好在接回来啦～" {
+		t.Fatalf("unexpected sent bubbles: %+v", rep.SentBubbles)
+	}
+}
+
+func TestEmptyResponseSendsEggWithoutPollutingHistory(t *testing.T) {
+	t.Run("text fallback when asset missing", func(t *testing.T) {
+		dir := t.TempDir()
+		seed, _ := memory.OpenSeed(dir)
+		st, err := memory.OpenStore(dir, memory.NoopEmbedder{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+
+		sender := &recordedSender{}
+		mockLLM := &scriptedLLM{handler: func(int, llm.ChatRequest) llm.ChatResponse { return llm.ChatResponse{} }}
+		eng := core.NewEngine(config.Default(), seed, st, nil, mockLLM, sender)
+		tools.RegisterBuiltin(eng)
+
+		const ch = "qq:group:1057020972"
+		rep, err := eng.ProcessTurn(context.Background(), []core.Event{{
+			ID: "u-empty-text", Source: "qq", Kind: "message", Channel: ch,
+			Actor: core.Actor{ID: "1", Name: "群友"}, Content: "喂喂", AddressedToSelf: true, Timestamp: time.Now().UTC(),
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(mockLLM.requests) != 2 || rep.EmptyRetries != 1 || rep.EmptyEggSent != "text" {
+			t.Fatalf("expected 1 retry + text egg, got calls=%d rep=%+v", len(mockLLM.requests), rep)
+		}
+		if len(sender.sent) != 1 || len(sender.sent[0].Bubbles) != 1 || !strings.Contains(sender.sent[0].Bubbles[0], "空字符") {
+			t.Fatalf("expected empty-reply text egg, got %+v", sender.sent)
+		}
+		history, err := st.ChannelEventsAfter(ch, 0, 10)
+		if err != nil || len(history) != 1 || history[0].Role != "user" {
+			t.Fatalf("empty egg must not pollute history, got %+v, err=%v", history, err)
+		}
+	})
+
+	t.Run("sticker asset when empty_reply.png exists", func(t *testing.T) {
+		dir := t.TempDir()
+		seed, _ := memory.OpenSeed(dir)
+		assetDir := filepath.Join(dir, "assets")
+		if err := os.MkdirAll(assetDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		eggPath := filepath.Join(assetDir, "empty_reply.png")
+		if err := os.WriteFile(eggPath, []byte("fake-png"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		st, err := memory.OpenStore(dir, memory.NoopEmbedder{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+
+		sender := &recordedSender{}
+		mockLLM := &scriptedLLM{handler: func(int, llm.ChatRequest) llm.ChatResponse { return llm.ChatResponse{} }}
+		eng := core.NewEngine(config.Default(), seed, st, nil, mockLLM, sender)
+		tools.RegisterBuiltin(eng)
+
+		const ch = "qq:group:1057020972"
+		rep, err := eng.ProcessTurn(context.Background(), []core.Event{{
+			ID: "u-empty-sticker", Source: "qq", Kind: "message", Channel: ch,
+			Actor: core.Actor{ID: "1", Name: "群友"}, Content: "喂喂", AddressedToSelf: true, Timestamp: time.Now().UTC(),
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(mockLLM.requests) != 2 || rep.EmptyRetries != 1 || rep.EmptyEggSent != "sticker:empty_reply.png" {
+			t.Fatalf("expected 1 retry + sticker egg, got calls=%d rep=%+v", len(mockLLM.requests), rep)
+		}
+		if len(sender.sent) != 1 || len(sender.sent[0].StickerFiles) != 1 || sender.sent[0].StickerFiles[0] != eggPath {
+			t.Fatalf("expected sticker egg %q, got %+v", eggPath, sender.sent)
+		}
+		history, err := st.ChannelEventsAfter(ch, 0, 10)
+		if err != nil || len(history) != 1 || history[0].Role != "user" {
+			t.Fatalf("empty egg must not pollute history, got %+v, err=%v", history, err)
+		}
+	})
 }

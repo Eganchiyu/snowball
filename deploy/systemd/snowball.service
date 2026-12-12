@@ -1,0 +1,19 @@
+[Unit]
+Description=Yuki (snowball)
+Wants=snowball-embed.service
+After=snowball-embed.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+WorkingDirectory=%h/snowball
+UnsetEnvironment=http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY
+ExecStartPre=/usr/bin/mkdir -p logs
+ExecStart=%h/snowball/bin/snowball run -config ./config.yaml -log ./logs/snowball.log
+ExecStartPost=/bin/sh -c 'echo "$MAINPID" > logs/snowball.pid'
+ExecStopPost=/usr/bin/rm -f logs/snowball.pid
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

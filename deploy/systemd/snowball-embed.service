@@ -1,0 +1,17 @@
+[Unit]
+Description=Yuki (snowball-embed)
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+WorkingDirectory=%h/snowball
+UnsetEnvironment=http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY
+ExecStartPre=/usr/bin/mkdir -p logs
+ExecStart=%h/miniconda3/envs/yuki/bin/python -u sidecars/embed_onnx/server.py
+ExecStartPost=/bin/sh -c 'echo "$MAINPID" > logs/embed_onnx.pid'
+ExecStopPost=/usr/bin/rm -f logs/embed_onnx.pid
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

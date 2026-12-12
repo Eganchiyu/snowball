@@ -349,6 +349,12 @@ func (r *Runtime) handleBatch(ctx context.Context, batch []Event) {
 	if rep.ArchivedCount > 0 {
 		attrs = append(attrs, "archived_diaries", rep.ArchivedCount)
 	}
+	if rep.EmptyRetries > 0 {
+		attrs = append(attrs, "empty_retries", rep.EmptyRetries)
+	}
+	if rep.EmptyEggSent != "" {
+		attrs = append(attrs, "empty_egg", rep.EmptyEggSent)
+	}
 	r.Logger.Info("[TURN] ok", attrs...)
 }
 

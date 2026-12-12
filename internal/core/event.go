@@ -47,13 +47,14 @@ type Event struct {
 
 // OutboundMessage is one explicit outward communication emitted via send_message.
 type OutboundMessage struct {
-	Channel string
-	Bubbles []string
-	Meme    string   // optional sticker emotion name
-	Images  []string // optional local image paths or URLs sent as normal QQ photos
-	Files   []string // optional local file paths uploaded via upload_group_file / upload_private_file
-	ReplyTo string   // optional QQ message_id to quote-reply
-	AtIDs   []string // optional QQ user_ids or nicknames to @mention on first bubble
+	Channel      string
+	Bubbles      []string
+	Meme         string   // optional sticker emotion name
+	StickerFiles []string // optional local image paths sent as QQ stickers (sub_type=1)
+	Images       []string // optional local image paths or URLs sent as normal QQ photos
+	Files        []string // optional local file paths uploaded via upload_group_file / upload_private_file
+	ReplyTo      string   // optional QQ message_id to quote-reply
+	AtIDs        []string // optional QQ user_ids or nicknames to @mention on first bubble
 }
 
 // Sender delivers explicit outbound messages to a concrete transport (CLI, NapCat, etc.).

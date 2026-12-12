@@ -1,6 +1,7 @@
 package core
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -121,6 +122,41 @@ func TestRhythmGuardOrganicEnergyHormoneAndAntiSpam(t *testing.T) {
 	line := g.StatusLine(ch, true, "primary(deepseek-chat)", 125*time.Second, t2.Add(2*time.Minute))
 	if !strings.Contains(line, "模式 群聊") || !strings.Contains(line, "精力 ") || !strings.Contains(line, "激素 ") {
 		t.Fatalf("unexpected status line: %s", line)
+	}
+}
+
+func TestOrganicScalesMatchYuki(t *testing.T) {
+	if got := saturatingActivity(0, 0.10); got != 1.0 {
+		t.Fatalf("activity boost mismatch: got %.3f, want 1.000", got)
+	}
+	if got := saturatingActivity(9.9, 0.10); got <= 9.9 || got > activityCeiling {
+		t.Fatalf("activity must approach but never exceed ceiling: got %.3f", got)
+	}
+
+	cfg := config.Default()
+	g := NewRhythmGuard(cfg, map[string]bool{"g": true})
+	ch := "qq:group:g"
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, cfg.Location())
+	first := g.Evaluate(ch, []Event{{Channel: ch, Kind: "message", Actor: Actor{ID: "u"}}}, 1, now)
+	second := g.Evaluate(ch, []Event{{Channel: ch, Kind: "message", Actor: Actor{ID: "u"}}}, 1, now.Add(time.Minute))
+	if first.Hormone != 80 || second.Hormone != 100 {
+		t.Fatalf("RAG hormone recurrence mismatch: first=%.1f second=%.1f", first.Hormone, second.Hormone)
+	}
+
+	activity := 8.0
+	for _, minutes := range []float64{5, 10, 15} {
+		got := activity * math.Pow(cfg.Rhythm.ActivityDecay, minutes/activityDecayPeriod)
+		want := activity * math.Pow(0.70, minutes/10.0)
+		if math.Abs(got-want) > 1e-12 {
+			t.Fatalf("activity decay at %.0f min = %.8f, want %.8f", minutes, got, want)
+		}
+	}
+}
+
+func TestRhythmDefaultsMatchYuki(t *testing.T) {
+	r := config.Default().Rhythm
+	if r.InitialEnergy != 50 || r.MaxEnergy != 90 || r.EnergyRecoverPerMin != 0.5 || r.ReplyEnergyCost != 6 || r.ActivitySensitivity != 0.10 || r.ActivityDecay != 0.70 {
+		t.Fatalf("rhythm defaults diverged from Yuki: %+v", r)
 	}
 }
 

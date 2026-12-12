@@ -3,6 +3,8 @@ package core
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -11,6 +13,11 @@ import (
 	"snowball/internal/jargon"
 	"snowball/internal/llm"
 	"snowball/internal/memory"
+)
+
+const (
+	maxEmptyResponseRetries  = 1
+	defaultEmptyReplyEggText = "……（信号空了一拍，刚才不小心吐了串空字符）"
 )
 
 // TurnReport exposes observability metrics (KV cache hit rate, latency, recalls) for CLI & logs.
@@ -31,6 +38,8 @@ type TurnReport struct {
 	TotalTokens    int
 	Elapsed        time.Duration
 	ArchivedCount  int
+	EmptyRetries   int
+	EmptyEggSent   string
 }
 
 // Engine coordinates Seed, Store, Jargon, LLM, Tools, and Prefix-Safe multi-step turns.
@@ -246,6 +255,8 @@ func (e *Engine) ProcessTurn(ctx context.Context, batch []Event) (TurnReport, er
 	}()
 
 	nudgedAddressed := false
+	emptyRetries := 0
+	endedWithEmptyResponse := false
 	for step := 0; step < maxSteps; step++ {
 		if step > 0 {
 			PruneOldVisionMessages(messages, 2)
@@ -265,8 +276,21 @@ func (e *Engine) ProcessTurn(ctx context.Context, batch []Event) (TurnReport, er
 		report.PromptTokens += resp.Usage.PromptTokens
 		report.CachedTokens += resp.Usage.CachedPromptTokens()
 		report.TotalTokens += resp.Usage.TotalTokens
-		if strings.TrimSpace(resp.Content) != "" {
-			report.Thought = strings.TrimSpace(resp.Content)
+
+		trimmedContent := strings.TrimSpace(resp.Content)
+		if trimmedContent == "" && len(resp.ToolCalls) == 0 {
+			if emptyRetries < maxEmptyResponseRetries {
+				emptyRetries++
+				report.EmptyRetries++
+				step--
+				continue
+			}
+			endedWithEmptyResponse = true
+			break
+		}
+		endedWithEmptyResponse = false
+		if trimmedContent != "" {
+			report.Thought = trimmedContent
 		}
 
 		if len(resp.ToolCalls) == 0 {
@@ -343,6 +367,10 @@ func (e *Engine) ProcessTurn(ctx context.Context, batch []Event) (TurnReport, er
 		}
 	}
 
+	if endedWithEmptyResponse && tc.AllowOutbound && tc.SentCount == 0 && e.Sender != nil {
+		report.EmptyEggSent = e.sendEmptyReplyEgg(ctx, channel)
+	}
+
 	// Commit ONLY clean assistant replies (and compact 1-line tool folds if any) to Layer-1 history.
 	// Layer-2 recalled diaries, jargons, and verbose tool outputs are NEVER written into events.
 	var persistParts []string
@@ -401,4 +429,41 @@ func (e *Engine) ProcessTurn(ctx context.Context, batch []Event) (TurnReport, er
 	}
 	report.Elapsed = time.Since(started)
 	return report, nil
+}
+
+func (e *Engine) emptyReplyEggPath() string {
+	var seedDir string
+	if e.Seed != nil && strings.TrimSpace(e.Seed.Dir) != "" {
+		seedDir = e.Seed.Dir
+	} else if e.Config != nil {
+		seedDir = e.Config.SeedDir
+	}
+	if strings.TrimSpace(seedDir) == "" {
+		return ""
+	}
+	for _, ext := range []string{".png", ".jpg", ".jpeg", ".gif", ".webp"} {
+		cand := filepath.Join(seedDir, "assets", "empty_reply"+ext)
+		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+			return cand
+		}
+	}
+	return ""
+}
+
+func (e *Engine) sendEmptyReplyEgg(ctx context.Context, channel string) string {
+	if imgPath := e.emptyReplyEggPath(); imgPath != "" {
+		if err := e.Sender.Send(ctx, OutboundMessage{
+			Channel:      channel,
+			StickerFiles: []string{imgPath},
+		}); err == nil {
+			return "sticker:" + filepath.Base(imgPath)
+		}
+	}
+	if err := e.Sender.Send(ctx, OutboundMessage{
+		Channel: channel,
+		Bubbles: []string{defaultEmptyReplyEggText},
+	}); err == nil {
+		return "text"
+	}
+	return ""
 }

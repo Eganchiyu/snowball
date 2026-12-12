@@ -489,6 +489,27 @@ func (a *Adapter) Send(ctx context.Context, msg core.OutboundMessage) error {
 		sentMemeCount++
 	}
 
+	// Send explicit local sticker files (sub_type=1), e.g., empty-reply easter egg.
+	for _, stickerPath := range msg.StickerFiles {
+		stickerPath = strings.TrimSpace(stickerPath)
+		if stickerPath == "" {
+			continue
+		}
+		if sentTextCount > 0 || sentMemeCount > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(gap):
+			}
+		}
+		if err := a.sendStickerFile(ctx, msg.Channel, stickerPath); err != nil {
+			a.logger.Error("[STICKER] send failed", "ch", msg.Channel, "path", stickerPath, "err", err)
+			return err
+		}
+		a.logger.Info("[STICKER] sent", "ch", msg.Channel, "file", filepath.Base(stickerPath))
+		sentMemeCount++
+	}
+
 	// Send regular full-resolution QQ images (generated art, screenshots, photos).
 	sentImageCount := 0
 	for _, imgPath := range msg.Images {
